@@ -6,6 +6,9 @@ on:
     tags:
       - 'multi-*'
 
+permissions:
+  contents: read
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -17,8 +20,8 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
           channel: 'stable'
+          cache: true
       - working-directory: mobile
         run: |
           flutter pub get
@@ -27,6 +30,7 @@ jobs:
         with:
           name: rasan-android-apk
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
 
   build-windows:
     runs-on: windows-latest
@@ -34,8 +38,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
           channel: 'stable'
+          cache: true
       - shell: bash
         working-directory: mobile
         run: |
@@ -48,6 +52,7 @@ jobs:
         with:
           name: rasan-windows-x64
           path: mobile/build/windows/**/Release/
+          if-no-files-found: error
 
   build-linux:
     runs-on: ubuntu-latest
@@ -58,8 +63,8 @@ jobs:
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev libpulse-dev libgstreamer1.0-dev
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.4'
           channel: 'stable'
+          cache: true
       - working-directory: mobile
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
@@ -71,3 +76,4 @@ jobs:
         with:
           name: rasan-linux-x64
           path: mobile/build/linux/**/release/bundle/
+          if-no-files-found: error
