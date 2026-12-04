@@ -1,7 +1,13 @@
-name: ci
+name: sila-ci
 on:
-  push: { branches: [main] }
+  push:
+    paths:
+      - "sila/**"
+      - ".github/workflows/**"
   pull_request:
+    paths:
+      - "sila/**"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -9,19 +15,25 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sila
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: sila/package-lock.json
       - name: Install
-        run: |
-          if [ -f package.json ]; then
-            if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ] || [ -f yarn.lock ]; then npm ci; else npm install; fi
-          else
-            echo "no package.json - skip (Dart/other project)"
-          fi
+        run: npm ci --no-audit --no-fund
+      - name: Audit npm dependencies (high and critical)
+        run: npm audit --audit-level=high
       - name: Lint
-        run: if [ -f package.json ]; then npm run lint --if-present; else echo "skip"; fi
+        run: npm run lint
       - name: Test
-        run: if [ -f package.json ]; then npm test --if-present; else echo "skip"; fi
+        run: npm test
+      - name: Build
+        run: npm run build
       - name: Secrets
         uses: gitleaks/gitleaks-action@v2
-        continue-on-error: true
