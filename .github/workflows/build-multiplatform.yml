@@ -44,19 +44,32 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    # cl.exe reads CL as additional compiler options; a plain environment
-    # variable named after the macro is not a preprocessor definition.
-    env:
-      CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
     steps:
       - uses: actions/checkout@v4
+      # Populate the Visual Studio developer environment (PATH, INCLUDE, LIB,
+      # and compiler toolchain) before Flutter invokes CMake.
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
+      - name: Verify Windows C++ toolchain
+        shell: bash
+        run: |
+          echo "VSCMD_VER=${VSCMD_VER:-<unset>}"
+          where.exe cl
+          cl.exe /Bv /?
+          cmake --version
+          test -n "${VSCMD_VER:-}"
       - name: Build Windows release
         shell: bash
         working-directory: mobile
+        env:
+          # Pass the narrowly-scoped MSVC preprocessor suppression only to this build.
+          CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
