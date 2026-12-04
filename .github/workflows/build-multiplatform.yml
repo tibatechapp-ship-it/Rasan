@@ -1,0 +1,73 @@
+name: Build Android, Windows, and Linux
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'multi-*'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+      - working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rasan-android-apk
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+      - shell: bash
+        working-directory: mobile
+        run: |
+          sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
+          cp lib/push/push_service_desktop.dart lib/push/push_service.dart
+          flutter create --platforms=windows .
+          flutter pub get
+          flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rasan-windows-x64
+          path: mobile/build/windows/**/Release/
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev libpulse-dev libgstreamer1.0-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+      - working-directory: mobile
+        run: |
+          sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
+          cp lib/push/push_service_desktop.dart lib/push/push_service.dart
+          flutter create --platforms=linux .
+          flutter pub get
+          flutter build linux --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rasan-linux-x64
+          path: mobile/build/linux/**/release/bundle/
