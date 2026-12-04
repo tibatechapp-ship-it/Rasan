@@ -68,6 +68,9 @@ jobs:
         shell: bash
         working-directory: mobile
         env:
+          # Tell CMake's Ninja generator to use the initialized MSVC toolchain.
+          CC: cl.exe
+          CXX: cl.exe
           # Pass the narrowly-scoped MSVC preprocessor suppression only to this build.
           CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
         run: |
@@ -75,6 +78,8 @@ jobs:
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
           flutter create --platforms=windows .
           flutter pub get
+          flutter clean
+          rm -rf build/windows
           flutter build windows --release
       - uses: actions/upload-artifact@v4
         with:
