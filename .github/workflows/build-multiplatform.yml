@@ -2,7 +2,15 @@ name: Build Android, Windows, and Linux
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - feat/multiplatform-mesh-vpn
+    paths:
+      - '.github/workflows/build-multiplatform.yml'
+      - 'mobile/**'
   push:
+    branches:
+      - feat/multiplatform-mesh-vpn
     tags:
       - 'multi-*'
 
@@ -22,7 +30,8 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - working-directory: mobile
+      - name: Build Android release
+        working-directory: mobile
         run: |
           flutter pub get
           flutter build apk --release
@@ -40,8 +49,13 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - shell: bash
+      - name: Build Windows release
+        shell: bash
         working-directory: mobile
+        env:
+          # MSVC 14.52 turns the legacy coroutine header deprecation into an error.
+          # This is Microsoft's documented, narrowly scoped compatibility switch.
+          _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS: '1'
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
@@ -58,19 +72,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Install Linux build dependencies
+        run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev libpulse-dev libgstreamer1.0-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-      - working-directory: mobile
+      - name: Build Linux release
+        working-directory: mobile
+        env:
+          # Keep -Werror for other diagnostics; downgrade only this upstream header warning.
+          CXXFLAGS: '-Wno-error=deprecated-literal-operator'
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
           flutter create --platforms=linux .
           flutter pub get
+          flutter clean
           flutter build linux --release
       - uses: actions/upload-artifact@v4
         with:
