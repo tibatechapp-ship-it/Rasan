@@ -44,6 +44,10 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    # cl.exe reads CL as additional compiler options; a plain environment
+    # variable named after the macro is not a preprocessor definition.
+    env:
+      CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -53,10 +57,6 @@ jobs:
       - name: Build Windows release
         shell: bash
         working-directory: mobile
-        env:
-          # MSVC 14.52 turns the legacy coroutine header deprecation into an error.
-          # This is Microsoft's documented, narrowly scoped compatibility switch.
-          _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS: '1'
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
