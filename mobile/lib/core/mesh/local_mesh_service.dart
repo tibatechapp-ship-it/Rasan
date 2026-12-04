@@ -275,7 +275,7 @@ class LocalMeshService {
       remotePublicKey: remotePub,
     );
     return _hkdf.deriveKey(
-      secretKey: shared,
+      secretKey: shared, nonce: const <int>[],
       info: utf8.encode('rasan/mesh/v1'),
     );
   }
