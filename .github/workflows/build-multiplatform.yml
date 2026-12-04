@@ -65,22 +65,28 @@ jobs:
           cmake --version
           test -n "${VSCMD_VER:-}"
       - name: Build Windows release
-        shell: bash
+        shell: pwsh
         working-directory: mobile
         env:
-          # Tell CMake's Ninja generator to use the initialized MSVC toolchain.
-          CC: cl.exe
-          CXX: cl.exe
-          # Pass the narrowly-scoped MSVC preprocessor suppression only to this build.
+          # Keep the narrowly-scoped MSVC compatibility define on this build only.
           CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
         run: |
-          sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
-          cp lib/push/push_service_desktop.dart lib/push/push_service.dart
+          (Get-Content pubspec.yaml) | Where-Object { $_ -notmatch 'firebase_core|firebase_messaging' } | Set-Content pubspec.yaml
+          Copy-Item lib/push/push_service_desktop.dart lib/push/push_service.dart -Force
           flutter create --platforms=windows .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter clean
-          rm -rf build/windows
-          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path build/windows) { Remove-Item build/windows -Recurse -Force }
+          flutter build windows --release -v
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '--- CMake diagnostic logs ---'
+            Get-ChildItem build/windows -Filter CMakeError.log -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "### $($_.FullName)"; Get-Content $_.FullName }
+            Get-ChildItem build/windows -Filter CMakeOutput.log -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "### $($_.FullName)"; Get-Content $_.FullName }
+            exit $LASTEXITCODE
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: rasan-windows-x64
