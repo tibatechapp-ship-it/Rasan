@@ -1,11 +1,14 @@
-# Stage 0 Baseline Report — Rasan (Google Play Compliance)
+# Stage 0 Baseline Report — historical snapshot
 
-- Branch: `release/google-play-compliance`
-- Base commit inspected: `f45946c` (`feat/multiplatform-mesh-vpn`)
-- Open PRs noted: #33 (`fix/multiplatform...`), #34 (`chore/secure-to...`) — untouched in this branch
+> This file records the initial baseline only. Its statements about signing, endpoint defaults, and account deletion have been superseded by the current work on `release/google-play-compliance`. Use [verified-data-inventory.md](./verified-data-inventory.md) for the current evidence inventory and release prerequisites.
+
+- Initial branch: `release/google-play-compliance`
+- Initial base commit inspected: `f45946c` (`feat/multiplatform-mesh-vpn`)
 - Android `applicationId` / `namespace`: `com.rasan.rasan_mobile`
 - Android `minSdk`: `maxOf(23, flutter.minSdkVersion)`
-- Android `compileSdk` / `targetSdk`: driven by Flutter SDK defaults (`flutter.compileSdkVersion`, `flutter.targetSdkVersion`) — pending build verification for API 36
-- Release signing: currently `signingConfigs.getByName("debug")` (release blocker)
-- Manifest flags/permissions noted: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH`, `BLUETOOTH_CONNECT`, `WAKE_LOCK`, `POST_NOTIFICATIONS`, and `android:usesCleartextTraffic="true"`
-- Existing assets found: `mobile/docs/store/listing-ar.md`, `mobile/docs/store/listing-en.md`, `server/privacy.js`, `tests/privacy.test.js`
+- Initial baseline used Flutter SDK defaults for `compileSdk` / `targetSdk`; current branch pins both to API 36.
+- Initial baseline allowed debug signing for Release; current branch removes that fallback and adds a mandatory signing validation task.
+- Initial baseline allowed a debug cleartext manifest flag; current branch keeps that flag in the debug manifest only. Production transport still requires deployed endpoint verification.
+- Initial baseline identified camera, microphone, notification, network, Wi-Fi and Bluetooth permissions. Review the merged manifest and runtime permission UX before release.
+- The server already had an authenticated account wipe route; current branch adds the Flutter settings flow, a public web deletion resource, safer post-commit file cleanup, and client reporting for cleanup failures.
+- Store listing assets: `mobile/docs/store/listing-ar.md`, `mobile/docs/store/listing-en.md`.
