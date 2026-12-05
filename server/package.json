@@ -1,23 +1,28 @@
 {
   "name": "rasan-server",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "express": "^4.19.2",
+    "express": "^4.22.3",
     "firebase-admin": "^13.10.0",
-    "jsonwebtoken": "^9.0.2",
-    "socket.io": "^4.7.5",
-    "multer": "^1.4.5-lts.1",
-    "helmet": "^7.1.0",
-    "express-rate-limit": "^7.4.0",
-    "mqtt": "^5.10.1"
+    "jsonwebtoken": "^9.0.3",
+    "socket.io": "^4.8.4",
+    "multer": "^2.5.0",
+    "helmet": "^7.2.0",
+    "express-rate-limit": "^7.5.1",
+    "mqtt": "^5.16.1"
+  },
+  "overrides": {
+    "engine.io": "^6.6.13",
+    "ws": "^8.23.1",
+    "websocket-driver": "^0.8.3"
   }
 }
