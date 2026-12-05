@@ -121,3 +121,22 @@ jobs:
 
       - name: Test
         run: flutter test
+
+      # Build the real Release variant with an ephemeral CI-only keystore.
+      # This validates Gradle/AAB packaging, not the production upload key.
+      - name: Release AAB smoke test (ephemeral signing)
+        if: matrix.app == 'mobile'
+        run: |
+          set -euo pipefail
+          CI_STORE_PASSWORD="$(openssl rand -hex 24)"
+          CI_KEY_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 \
+            -keystore android/app/ci-upload.jks \
+            -storepass "$CI_STORE_PASSWORD" -keypass "$CI_KEY_PASSWORD" \
+            -alias ci-upload -dname "CN=Rasan CI,O=Rasan,C=SA" -validity 2
+          export ANDROID_KEYSTORE_PATH="$PWD/android/app/ci-upload.jks"
+          export ANDROID_KEYSTORE_PASSWORD="$CI_STORE_PASSWORD"
+          export ANDROID_KEY_ALIAS="ci-upload"
+          export ANDROID_KEY_PASSWORD="$CI_KEY_PASSWORD"
+          flutter build appbundle --release --dart-define=API_BASE=https://example.invalid
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab >/dev/null
