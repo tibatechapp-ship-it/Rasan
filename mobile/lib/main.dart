@@ -4,6 +4,7 @@ import 'dart:io' show HttpOverrides, Platform;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'config.dart';
 import 'core/auth/auth_service.dart';
 import 'core/auth/session_guard.dart';
 import 'core/network/vpn_proxy_service.dart';
@@ -16,6 +17,8 @@ import 'theme/theme_controller.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Release must never start with a localhost, cleartext, or missing API URL.
+  Config.validateReleaseConfiguration();
   HttpOverrides.global = RasanHttpOverrides();
 
   final themeController = ThemeController();
