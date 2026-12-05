@@ -97,9 +97,9 @@ class AuthService {
   /// Permanently deletes the authenticated account after password re-entry.
   /// The server removes the account's server-side records and invalidates its
   /// sessions. Local credentials are cleared only after a successful response.
-  Future<bool> deleteAccount(String password) async {
+  Future<int?> deleteAccount(String password) async {
     final token = _jwt;
-    if (token == null || password.isEmpty) return false;
+    if (token == null || password.isEmpty) return null;
 
     try {
       final response = await _client.post(
@@ -110,7 +110,12 @@ class AuthService {
         },
         body: jsonEncode({'password': password}),
       );
-      if (response.statusCode != 200) return false;
+      if (response.statusCode != 200) return null;
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final cleanupFailures = body['file_cleanup_failures'] is int
+          ? body['file_cleanup_failures'] as int
+          : 0;
 
       // The server already deleted the device-token association by cascade.
       // Do not call unregister after deletion: the account no longer exists.
@@ -124,10 +129,10 @@ class AuthService {
         // Memory auth is still cleared; report local secure-storage failure.
         debugPrint('[auth] local credential cleanup failed after server deletion: $e');
       }
-      return true;
+      return cleanupFailures;
     } catch (e) {
       debugPrint('[auth] account deletion request failed: $e');
-      return false;
+      return null;
     }
   }
 
@@ -180,7 +185,7 @@ class AuthController extends ChangeNotifier {
     }
   }
 
-  Future<bool> deleteAccount(String password) async {
+  Future<int?> deleteAccount(String password) async {
     _busy = true;
     notifyListeners();
     try {
