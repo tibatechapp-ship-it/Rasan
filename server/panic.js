@@ -82,7 +82,8 @@ function createRouter({ authRequired, io } = {}) {
       db.exec("COMMIT");
     } catch (error) {
       try { db.exec("ROLLBACK"); } catch {}
-      throw error;
+      console.error("[account-wipe] transaction failed:", error.message);
+      return res.status(500).json({ error: "account deletion failed; no database changes were committed" });
     }
 
     // SQL is committed. Remove uploaded bytes afterwards; report cleanup
