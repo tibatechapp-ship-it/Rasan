@@ -1,13 +1,6 @@
 name: aab
 
-# أسبوع 1 من خارطة المنتَجة: حزمة AAB قابلة للرفع على Google Play
-# تُبنى تلقائياً عند كل tag (v*) — الدليل القابل للتحقق: artifact جاهز
-# في صفحة الـrun نفسها.
-#
-# الأمانة الكاملة: التوقيع الحالي بمفتاح debug (كما في build.gradle.kts)
-# حتى يُوفَّر keystore التوقيع الحقيقي كـsecret مشفر — بناء الـrelease
-# يعمل، والرفع على قناة الإنتاج يتطلب استبدال التوقيع أولاً (أسبوع 2).
-
+# Build an Android App Bundle for the Play Store.
 on:
   push:
     tags: ["v*"]
@@ -24,10 +17,9 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
-      # Gradle/Kotlin في المشروع موجه على JVM 17 صراحة (build.gradle.kts)
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -36,9 +28,6 @@ jobs:
         with:
           channel: stable
           cache: true
-
-      # ملاحظة أمنية للمستودع: لا flutter create . إطلاقاً — مجلدات
-      # android/ مرفوعة إلى Git وتخصيصاتها يدوية.
 
       - name: Pub get
         run: flutter pub get
@@ -53,7 +42,7 @@ jobs:
           echo "store listing text assets present"
 
       - name: Upload AAB artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: rasan-mobile-aab
           path: mobile/build/app/outputs/bundle/release/app-release.aab
