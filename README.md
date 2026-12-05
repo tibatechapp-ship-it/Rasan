@@ -11,12 +11,12 @@
 - **المشكلة**: تطبيقات المراسلة السائدة تفرض رقم هاتف (كشف هوية)، أو سحابة مغلقة، أو عملاء ثقيلة — وفي الشبكات الضعيفة تنكسر التجربة كلها.
 - **الحل**: دردشة **E2EE حقيقي** (ECDH P-256 + AES-GCM + TOFU) بواجهة ويب خفيفة (~7KB gzipped) **بلا رقم هاتف**، مع تطبيق جوال Flutter للإشعارات الآمنة، وتجربة صلة (sila) معزولة للشبكات المحلية.
 - **لمن**: الأفراد والمجتمعات الذين يريدون مراسلة خاصة بلا هوية هاتفية — والمطورون الذين يريدون مرجعاً عربياً كاملاً لبناء E2EE من الصفر.
-- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7: مكالمات، تفاعلات، ردود، حظر، بحث محلي، استطلاعات، إشراف كامل، خصوصية P6، صفحة تجربة P7، بنية MLS أسبوع 3، جلسات مرئية + تصدير مشفّر أسبوع 4) — **472 اختباراً** (409 خادم + 16 وحدة ويب + 47 جوال). الفجوة الحالية نحو منتج منشور: صيغة السلك الرسمية RFC 9420 ونشر المتاجر.
+- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7: مكالمات، تفاعلات، ردود، حظر، بحث محلي، استطلاعات، إشراف كامل، خصوصية P6، صفحة تجربة P7، بنية MLS أسبوع 3، جلسات مرئية + تصدير مشفّر أسبوع 4) — **532 اختباراً** في CI (415 خادم + 16 وحدة ويب + 47 جوال + 54 صلة). الفجوة الحالية نحو منتج منشور: صيغة السلك الرسمية RFC 9420، وحزمة المتجر الموقّعة، والنشر الحيّ.
 
 <p align="center">
   <a href="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml"><img src="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=node.js&logoColor=white" alt="Node ≥20">
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node ≥22">
   <img src="https://img.shields.io/badge/%D8%A7%D9%84%D9%84%D8%BA%D8%A7%D8%AA-12-blue" alt="12 languages">
   <img src="https://img.shields.io/badge/%D8%AD%D8%AC%D9%85%20%D8%A7%D9%84%D9%88%D8%A7%D8%AC%D9%87%D8%A9-~7KB%20gzipped-orange" alt="7KB gzipped">
 </p>
@@ -29,12 +29,12 @@
 - **لمن**: مجتمعات عربية تحتاج الخصوصية كاملة (صحفيون، جماعات حساسة، عائلات، فِرق ميدانية) — ومن يستضيف بنفسه ويرفض ربط دردشته برقم هاتفه وسحابة مزوّد.
 - **وعدٌ مميز** عن البدائل: WhatsApp ثقيل ومرتبط بالرقم، Signal متطلب متجر، Telegram ليس E2EE افتراضياً — رسن يجمع: خفّة + بلا رقم + تشفير افتراضي + إشراف مجتمعي + أوضاع طوارئ (مسح ذعر، PTT، LoRa).
 
-## ✅ يعمل اليوم — بالدليل (2026-10-31)
+## ✅ يعمل اليوم — بالدليل (2026-12-05)
 
 | القدرة | الدليل القابل للتحقق |
 |---|---|
-| **478 اختباراً زمنياً أخضر** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** + الجوال `flutter test` = **47/47** + E2E Playwright = **3/3** رحلة زائر كاملة |
-| CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
+| **532 اختباراً أخضر في CI** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** (بوابة CI مستقلة منذ 2026-12-05) + الجوال `flutter test` = **47/47** + صلة `sila` = **54/54** (49 Node + 5 Flutter) + E2E Playwright = **3/3** رحلة زائر كاملة |
+| CI نشر حقيقي (غير مُفعَّل) | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200. **الحالة الفعلية**: المسار معطّل يدوياً (`disabled_manually`) وآخر 13 محاولة نشر فشلت — لا نسخة حيّة حتى تُضاف أسرار `RENDER_DEPLOY_HOOK` وتُعتمد خدمة Render |
 | أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + forward secrecy + AAD anti-replay — موثق في [SECURITY.md](SECURITY.md) بنموذج تهديد كامل |
 | قائمة فحص ميداني | [docs/FIELD_CHECKLIST.md](docs/FIELD_CHECKLIST.md) — **25 بنداً على أجهزة حقيقية** (8 أقسام، كل بند مُرسّخ لاختباره الآلي) بحرس CI يمنع الانزياح والنتائج المصطنعة — النتائج تُسجل في CHANGELOG عند التنفيذ |
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |
@@ -75,7 +75,7 @@
 
 ```
 Rasan/
-├── server/     Express + Socket.IO + better-sqlite3 + bcrypt + JWT
+├── server/     Express + Socket.IO + node:sqlite (DatabaseSync المدمج) + bcrypt + JWT
 ├── web/        Vanilla JS + Web Crypto + i18n + PWA (no build step)
 ├── mobile/     Flutter: بوابة مصادقة + إشعارات FCM + ثيم — 47 اختباراً خضراً
 ├── sila/       وحدة الاتصال الميداني (CRDT لوحة مشتركة + LoRa) — وُلدت من دمج wifi-chat
@@ -137,13 +137,13 @@ gh variable set RASAN_SITE_URL -R tibatechapp-ship-it/Rasan --body https://<serv
 فحص سريع للإنتاج:
 
 ```bash
-curl -fsS https://<service>.onrender.com/health   # {"ok":true,"uptime":…,"version":"1.0.0","commit":"abc1234"}
+curl -fsS https://<service>.onrender.com/health   # {"ok":true,"uptime":…,"version":"1.2.0","commit":"abc1234"}
 ```
 
 ## 🗺️ الطريق نحو المتاجر
 
 الواجهة PWA اليوم، والجوال Flutter حقيقي. المتبقي معلن في [خارطة المنتَجة](https://github.com/tibatechapp-ship-it/vixona-github-profile/blob/main/docs/productization-plan.md):
-1. ✅ **AAB موقّع** يُبنى تلقائياً في CI على كل tag (أسبوع 1 — منجز ومُتحقق منه على `v0.0.5-aab-test`)
+1. ⚠️ **AAB**: المسار `aab.yml` موجود و8 تشغيلات مسجَّلة (3 ناجحة على وسوم `v0.0.x`، ثم فشل `v1.1.0`/`v1.2.0` بسبب AGP/Gradle)، **فلا حزمة موقّعة منذ `v0.0.5-aab-test`** — الإصلاح ضمن [PR #33](https://github.com/tibatechapp-ship-it/Rasan/pull/33) (`fix(multiplatform-builds)`) غير المدمج بعد
 2. ✅ **صفحة demo عامة** بجلسة زائر فورية ومسح تلقائي + E2E Playwright للرحلة الكاملة (أسبوع 2 — جربها على `/demo`)
 3. ✅ **بنية MLS للمجموعات** (روح RFC 9420): إبوكات + أغلفة إفيمرالية لكل عضو + أي-عضو يصدر commit + commitment يكشف العبث — نسخة موازية اختيارية `mls_enabled` فوق بنية `group_keys`، مع **اختبار ميداني موثق** (`docs/MLS_FIELD_TEST.md` — 22 اختبار محاكاة/عقود؛ صيغة السلك الرسمية مؤجلة بوعي — راجع حدودها الموثقة)
 

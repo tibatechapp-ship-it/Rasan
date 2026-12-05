@@ -6,11 +6,32 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  # شريحتا npm مستقلتان داخل المستودع — بلا تغطية كانتا خارج نطاق Dependabot
+  - package-ecosystem: npm
+    directory: "/server"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+  - package-ecosystem: npm
+    directory: "/e2e"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+  - package-ecosystem: npm
+    directory: "/sila"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
   - package-ecosystem: pub
     directory: "/mobile"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  - package-ecosystem: pub
+    directory: "/sila/flutter_app"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
