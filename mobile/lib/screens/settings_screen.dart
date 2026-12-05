@@ -173,16 +173,18 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    final deleted = await context.read<AuthController>().deleteAccount(password);
+    final cleanupFailures = await context.read<AuthController>().deleteAccount(password);
     passwordController.dispose();
     if (!context.mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          deleted
-              ? 'تم حذف الحساب وبياناته من الخادم.'
-              : 'تعذر حذف الحساب. تحقق من كلمة المرور والاتصال ثم حاول مجدداً.',
+          cleanupFailures == null
+              ? 'تعذر حذف الحساب. تحقق من كلمة المرور والاتصال ثم حاول مجدداً.'
+              : cleanupFailures > 0
+                  ? 'حُذف الحساب، لكن تعذر حذف $cleanupFailures ملف مرفق. يلزم تدخل الدعم.'
+                  : 'تم حذف الحساب وبياناته من الخادم.',
         ),
       ),
     );
