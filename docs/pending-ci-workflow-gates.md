@@ -1,10 +1,16 @@
-# بوابات CI المعلّقة — جاهزة للنسخ (2026-12-05)
+# بوابات CI ومسارات البناء — جاهزة للنسخ (2026-12-05)
 
-تعديلان على ملفات `.github/workflows/` تعذّر رفعهما آلياً: تطبيق GitHub الموصول
-يملك صلاحية **Contents: write** فقط، وتعديل ملفات الـworkflows يتطلب صلاحية
-**Workflows: write** (403: `Resource not accessible by integration`).
+ثلاثة ملفات `.github/workflows/` تعذّر رفعها آلياً: تطبيق GitHub الموصول يملك صلاحية
+**Contents: write** فقط، وتعديل ملفات الـworkflows يتطلب **Workflows: write**
+(403: `Resource not accessible by integration`). و`actions_run_trigger` يحتاج
+**Actions: write** (403 على dispatch) — فلم أستطع تشغيل المسارات يدوياً للتحقق.
 
-## 1) `.github/workflows/ci.yml` — استبدل الملف كاملاً بالمحتوى التالي
+المحتوى أدناه هو **الملفات النهائية الجاهزة** — انسخها فوق الحالية، أو امنح التطبيق
+صلاحية Workflows: write واطلب التطبيق.
+
+---
+
+## 1) `.github/workflows/ci.yml` — استبدل الملف كاملاً
 
 ```yaml
 name: ci
@@ -148,33 +154,18 @@ jobs:
 
       - name: Test
         run: flutter test
+
 ```
 
-### ما الذي يضيفه هذا الملف (3 بوابات)
+### ما يضيفه (3 بوابات)
 
 1. **16 اختبار وحدة ويب في CI** — `vitest.config.js` يستثني `**/web/*.test.mjs` صراحةً،
-   و`ci.yml` كان ينفّذ `npm run lint` + `npm test` فقط؛ أي أن اختبارات
-   `web/session.test.mjs` و`web/export.test.mjs` كانت تعمل محلياً عبر `npm run test:web`
-   ولا تعمل في CI إطلاقاً — باب مفتوح بلا حارس. الخطوة الجديدة:
+   و`ci.yml` كان ينفّذ `npm run lint` + `npm test` فقط؛ أي أن `web/session.test.mjs`
+   و`web/export.test.mjs` لم تكونا تعمل في CI إطلاقاً — باب مفتوح بلا حارس.
+2. **بوابة ثغرات التبعيات (fail-closed)** — `High`/`Critical` تُفشل الوظيفة.
+3. **خطوط Node الثلاثة** — `node: [22, 24, 26]` مطابقة لـ `engines`.
 
-   ```yaml
-         - name: Test: web units (node --test)
-           run: npm run test:web
-   ```
-
-2. **بوابة ثغرات التبعيات (fail-closed)** — `High`/`Critical` تُفشل الوظيفة:
-
-   ```yaml
-         - name: Audit npm dependencies (high and critical)
-           run: |
-             npm audit --audit-level=high
-             npm audit --prefix server --audit-level=high
-   ```
-
-3. **خطوط Node الثلاثة** — `node: [22, 24, 26]` مطابقة لـ `engines`
-   (`^22.22.2 || ^24.15.0 || >=26`).
-
-## 2) `.github/workflows/demo-e2e.yml` — استبدل الملف كاملاً بالمحتوى التالي
+## 2) `.github/workflows/demo-e2e.yml` — استبدل الملف كاملاً
 
 ```yaml
 name: demo-e2e
@@ -222,13 +213,126 @@ jobs:
           name: playwright-report
           path: e2e/test-results/
           retention-days: 7
+
 ```
 
-الفرق الوحيد: `actions/checkout@v4` → `@v7` و`actions/setup-node@v4` → `@v7`
-(توحيد مع `ci.yml` و`aab.yml`).
+الفرق الوحيد: `actions/checkout@v4` → `@v7` و`actions/setup-node@v4` → `@v7`.
 
-## بديل عن النسخ اليدوي
+## 3) `.github/workflows/aab.yml` — استبدل الملف كاملاً (إصلاح جذر AAB)
 
-امنح تطبيق GitHub صلاحية **Workflows: write** (Repository settings → Installed
-apps → your GitHub App → Permissions → Workflows → Read and write) ثم اطلب من
-المساعد تطبيق التعديلين — سيُرفعان في دقيقة واحدة.
+```yaml
+name: aab
+
+# أسبوع 1 من خارطة المنتَجة: حزمة AAB قابلة للرفع على Google Play.
+# يُبنى تلقائياً عند كل tag (v*) — الدليل القابل للتحقق: artifact جاهز
+# في صفحة الـrun نفسها.
+#
+# تصحيح 2026-12-05: كان جسم الـheredoc (خصائص التوقيع) غير مُزاح داخل
+# كتلة `run: |` فيُغلق الكتلة عند سطر `cat <<`، ويصبح باقي الملف YAML غير
+# صالح ⇒ GitHub يرفض المسار قبل إنشاء أي وظيفة (0 jobs: التشغيلات #9، #10،
+# #11 كلها فاشلة بلا وظائف). الحل: كتابة ملف الخصائص بـprintf بدل
+# الـheredoc، فلا تحتاج أسطراً بعمود صفر داخل كتلة YAML.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aab:
+    name: Build Android App Bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+
+      # Gradle/Kotlin في المشروع موجه على JVM 17 صراحة (build.gradle.kts)
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # ملاحظة أمنية للمستودع: لا flutter create . إطلاقاً — مجلدات
+      # android/ مرفوعة إلى Git وتخصيصاتها يدوية.
+
+      - name: Configure release signing (when secrets provided)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            mkdir -p android/app/upload-keystore
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore/rasan-upload-key.jks
+            printf 'storeFile=app/upload-keystore/rasan-upload-key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" > android/key.properties
+            echo "Release signing configured from GitHub Secrets"
+          else
+            echo "Release signing secrets not set; build.gradle.kts will fall back to debug signing"
+          fi
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build App Bundle (release)
+        run: flutter build appbundle --release
+
+      - name: Collect store listing check
+        run: |
+          test -f "${{ github.workspace }}/mobile/docs/store/listing-ar.md" || (echo "mobile/docs/store/listing-ar.md missing" && exit 1)
+          test -f "${{ github.workspace }}/mobile/docs/store/listing-en.md" || (echo "mobile/docs/store/listing-en.md missing" && exit 1)
+          echo "store listing text assets present"
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rasan-mobile-aab
+          path: mobile/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+```
+
+### لماذا كان AAB يفشل بـ«0 jobs»؟
+
+**جذر حقيقي مكتشف في المراجعة**، وليس في التقييم الأول: في نسخة `aab.yml` الموجودة على
+فرع الإصدار (`release/google-play-compliance`)، جسم الـheredoc (خصائص التوقيع) كان
+**غير مُزاح**:
+
+```
+cat << 'PROPS' > android/key.properties
+storeFile=app/upload-keystore/rasan-upload-key.jks
+storePassword=ANDROID_KEYSTORE_PASSWORD
+…            ← بعمود صفر: تُغلق كتلة `run: |` هنا
+```
+
+أسطر بعمود صفر تُنهي الكتلة الـYAML، فيصبح باقي الملف YAML غير صالح ⇒ **GitHub يرفض
+المسار قبل إنشاء أي وظيفة** ⇒ `total_jobs: 0` و`conclusion: failure`. لذلك لم تكن
+مشكلة Gradle ولا التوقيع: الملف نفسه كان مرفوضاً. (تشغيلات AAB الفاشلة: #9، #10، #11 —
+كلها بـ0 وظائف.)
+
+**الإصلاح**: كتابة ملف الخصائص بـ`printf` بدل الـheredoc (لا أسطر بعمود صفر)، والتأكد من
+مسار قوائم المتجر عبر `${{ github.workspace }}` لا عبر `working-directory` نسبي،
+وإلغاء خطوة `python3` (الاستبدال صار داخل printf) ⇒ سطح أقل.
+
+> ملاحظة: ملف `aab.yml` على `main` سليم YAML — الخلل في نسخة فرع الإصدار فقط، وهو
+> سبب إضافي لئلا يُدمج PR #35 قبل تصحيحه.
+
+## 4) بديل عن النسخ اليدوي
+
+امنح تطبيق GitHub هذه الصلاحيات (Repository settings → Installed apps → GitHub App →
+Permissions):
+- **Workflows**: Read and write ← لتعديل ملفات `.github/workflows/`
+- **Actions**: Read and write ← لتشغيل المسارات يدوياً (dispatch) للتحقق من بناء AAB
+
+بعدها اطلب التطبيق: تُرفع الملفات الثلاثة ويُشغَّل `aab` يدوياً على `main` أو على فرع
+الإصدار، وتُوثَّق نتيجة البناء + بصمة الـartifact في CHANGELOG.
