@@ -1,13 +1,5 @@
 name: aab
 
-# أسبوع 1 من خارطة المنتَجة: حزمة AAB قابلة للرفع على Google Play
-# تُبنى تلقائياً عند كل tag (v*) — الدليل القابل للتحقق: artifact جاهز
-# في صفحة الـrun نفسها.
-#
-# الأمانة الكاملة: التوقيع الحالي بمفتاح debug (كما في build.gradle.kts)
-# حتى يُوفَّر keystore التوقيع الحقيقي كـsecret مشفر — بناء الـrelease
-# يعمل، والرفع على قناة الإنتاج يتطلب استبدال التوقيع أولاً (أسبوع 2).
-
 on:
   push:
     tags: ["v*"]
@@ -40,6 +32,36 @@ jobs:
       # ملاحظة أمنية للمستودع: لا flutter create . إطلاقاً — مجلدات
       # android/ مرفوعة إلى Git وتخصيصاتها يدوية.
 
+      - name: Configure release signing (when secrets provided)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            mkdir -p android/app/upload-keystore
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore/rasan-upload-key.jks
+            cat << 'PROPS' > android/key.properties
+storeFile=app/upload-keystore/rasan-upload-key.jks
+storePassword=ANDROID_KEYSTORE_PASSWORD
+keyAlias=ANDROID_KEY_ALIAS
+keyPassword=ANDROID_KEY_PASSWORD
+PROPS
+            python3 - << 'PY'
+p = "android/key.properties"
+import os
+s = open(p, encoding="utf-8").read()
+s = s.replace("ANDROID_KEYSTORE_PASSWORD", os.environ["ANDROID_KEYSTORE_PASSWORD"])
+s = s.replace("ANDROID_KEY_ALIAS", os.environ["ANDROID_KEY_ALIAS"])
+s = s.replace("ANDROID_KEY_PASSWORD", os.environ["ANDROID_KEY_PASSWORD"])
+open(p, "w", encoding="utf-8").write(s)
+PY
+            echo "Release signing configured from GitHub Secrets"
+          else
+            echo "Release signing secrets not set; build.gradle.kts will fall back to debug signing"
+          fi
+
       - name: Pub get
         run: flutter pub get
 
@@ -47,9 +69,10 @@ jobs:
         run: flutter build appbundle --release
 
       - name: Collect store listing check
+        working-directory: .
         run: |
-          test -f docs/store/listing-ar.md || (echo "docs/store/listing-ar.md missing" && exit 1)
-          test -f docs/store/listing-en.md || (echo "docs/store/listing-en.md missing" && exit 1)
+          test -f mobile/docs/store/listing-ar.md || (echo "mobile/docs/store/listing-ar.md missing" && exit 1)
+          test -f mobile/docs/store/listing-en.md || (echo "mobile/docs/store/listing-en.md missing" && exit 1)
           echo "store listing text assets present"
 
       - name: Upload AAB artifact
