@@ -142,6 +142,7 @@ void main() {
 
       await tester.pumpWidget(_wrap(
         theme: theme,
+        auth: AuthController(service: AuthService()),
         notif: NotificationPreferences(api: PushApi(client: MockClient(
           (req) async => http.Response('{}', 200),
         ))),
@@ -172,6 +173,7 @@ void main() {
 
       await tester.pumpWidget(_wrap(
         theme: theme,
+        auth: AuthController(service: AuthService()),
         notif: notif,
         child: const SettingsScreen(),
       ));
