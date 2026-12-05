@@ -70,7 +70,7 @@ void main() {
       await tester.tap(find.text('تسجيل الدخول'));
       await tester.pump();
 
-      expect(find.text('أحرف إنجليزية وأرقام وشرطة سفلية (3-24)'),
+      expect(find.text('3-24 حرفاً إنجليزياً أو رقماً أو _'),
           findsOneWidget);
       expect(networkCalls, 0);
     });
