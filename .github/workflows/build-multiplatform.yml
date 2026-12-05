@@ -2,7 +2,16 @@ name: Build Android, Windows, and Linux
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - feat/multiplatform-mesh-vpn
+    paths:
+      - '.github/workflows/build-multiplatform.yml'
+      - 'mobile/**'
   push:
+    branches:
+      - feat/multiplatform-mesh-vpn
+      - fix/multiplatform-builds
     tags:
       - 'multi-*'
 
@@ -22,7 +31,8 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - working-directory: mobile
+      - name: Build Android release
+        working-directory: mobile
         run: |
           flutter pub get
           flutter build apk --release
@@ -36,18 +46,47 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # Populate the Visual Studio developer environment (PATH, INCLUDE, LIB,
+      # and compiler toolchain) before Flutter invokes CMake.
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-      - shell: bash
-        working-directory: mobile
+      - name: Verify Windows C++ toolchain
+        shell: bash
         run: |
-          sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
-          cp lib/push/push_service_desktop.dart lib/push/push_service.dart
+          echo "VSCMD_VER=${VSCMD_VER:-<unset>}"
+          where.exe cl
+          cl.exe /Bv /?
+          cmake --version
+          test -n "${VSCMD_VER:-}"
+      - name: Build Windows release
+        shell: pwsh
+        working-directory: mobile
+        env:
+          # Keep the narrowly-scoped MSVC compatibility define on this build only.
+          CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
+        run: |
+          (Get-Content pubspec.yaml) | Where-Object { $_ -notmatch 'firebase_core|firebase_messaging' } | Set-Content pubspec.yaml
+          Copy-Item lib/push/push_service_desktop.dart lib/push/push_service.dart -Force
           flutter create --platforms=windows .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter pub get
-          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path build/windows) { Remove-Item build/windows -Recurse -Force }
+          flutter build windows --release -v
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '--- CMake diagnostic logs ---'
+            Get-ChildItem build/windows -Filter CMakeError.log -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "### $($_.FullName)"; Get-Content $_.FullName }
+            Get-ChildItem build/windows -Filter CMakeOutput.log -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "### $($_.FullName)"; Get-Content $_.FullName }
+            exit $LASTEXITCODE
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: rasan-windows-x64
@@ -58,19 +97,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Install Linux build dependencies
+        run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev libpulse-dev libgstreamer1.0-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-      - working-directory: mobile
+      - name: Build Linux release
+        working-directory: mobile
+        env:
+          # Keep -Werror for other diagnostics; downgrade only this upstream header warning.
+          CXXFLAGS: '-Wno-error=deprecated-literal-operator'
         run: |
           sed -i '/firebase_core/d;/firebase_messaging/d' pubspec.yaml
           cp lib/push/push_service_desktop.dart lib/push/push_service.dart
           flutter create --platforms=linux .
           flutter pub get
+          flutter clean
           flutter build linux --release
       - uses: actions/upload-artifact@v4
         with:
