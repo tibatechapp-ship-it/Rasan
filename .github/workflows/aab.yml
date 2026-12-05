@@ -80,7 +80,8 @@ jobs:
       - name: Build release AAB with explicit production endpoints
         run: |
           set -euo pipefail
-          args=(--release --dart-define="API_BASE=${API_BASE}")          flutter build appbundle "${args[@]}"
+          args=(--release --dart-define="API_BASE=${API_BASE}")
+          flutter build appbundle "${args[@]}"
 
       - name: Verify AAB exists and is signed
         shell: bash
