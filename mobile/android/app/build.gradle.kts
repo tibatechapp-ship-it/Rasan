@@ -39,7 +39,7 @@ val hasReleaseSigning = listOf(
 
 android {
     namespace = "com.rasan.rasan_mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -54,7 +54,7 @@ android {
         applicationId = "com.rasan.rasan_mobile"
         // firebase_core 3.x يتطلب minSdk ≥ 23 (Firebase Android SDK requirements).
         minSdk = maxOf(23, flutter.minSdkVersion)
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
