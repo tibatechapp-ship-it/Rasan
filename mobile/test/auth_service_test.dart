@@ -111,7 +111,7 @@ void main() {
 
       await service.restoreSession();
       expect(service.hasSession, isTrue);
-      expect(await service.deleteAccount('secret123'), isTrue);
+      expect(await service.deleteAccount('secret123'), 0);
       expect(service.hasSession, isFalse);
       expect(service.username, isNull);
       expect(await const FlutterSecureStorage().read(key: 'rasan_jwt'), isNull);
@@ -132,7 +132,7 @@ void main() {
       );
 
       await service.restoreSession();
-      expect(await service.deleteAccount('wrong'), isFalse);
+      expect(await service.deleteAccount('wrong'), isNull);
       expect(service.hasSession, isTrue);
       expect(await const FlutterSecureStorage().read(key: 'rasan_jwt'), 'jwt-retain');
     });
