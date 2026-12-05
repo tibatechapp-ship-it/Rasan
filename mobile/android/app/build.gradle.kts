@@ -33,6 +33,28 @@ val hasReleaseSigning = listOf(
     releaseKeyPassword,
 ).all { !it.isNullOrBlank() }
 
+val validateReleaseSigning by tasks.registering {
+    doLast {
+        if (!hasReleaseSigning) {
+            throw GradleException(
+                "Release signing is mandatory. Configure the upload keystore and all ANDROID_KEYSTORE_* secrets."
+            )
+        }
+        val keystore = file(releaseStoreFilePath!!)
+        if (!keystore.isFile) {
+            throw GradleException("Release keystore does not exist: ${keystore.absolutePath}")
+        }
+    }
+}
+
+// AGP creates this lifecycle task for the release variant. Making it depend on
+// validation prevents local/CI Release builds from producing unsigned bundles.
+tasks.configureEach {
+    if (name == "preReleaseBuild") {
+        dependsOn(validateReleaseSigning)
+    }
+}
+
 android {
     namespace = "com.rasan.rasan_mobile"
     compileSdk = 36
