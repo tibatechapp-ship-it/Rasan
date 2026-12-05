@@ -26,15 +26,6 @@ class AuthResult {
 }
 
 /// خدمة الجلسة (تسجيل الدخول/الخروج/استعادة الجلسة).
-///
-/// التخزين: JWT في `flutter_secure_storage` (Keychain / EncryptedSharedPreferences).
-///
-/// **الربط مع الإشعارات** — جوهر تكامل الإشعارات مع الهوية:
-/// - بعد نجاح `login` تُستدعى `PushService.setAuthToken(jwt)` فوراً،
-///   فيُسجَّل توكن FCM لدى الخادم عبر `POST /api/push/register`.
-/// - عند `logout` يُلغى تسجيل التوكن عبر `POST /api/push/unregister`
-///   *قبل* مسح الجلسة (الإلغاء يتطلب Bearer JWT).
-/// - عند إقلاع التطبيق تُستعاد الجلسة محلياً ويُعاد ربط توكن الإشعارات.
 class AuthService {
   AuthService({http.Client? client, FlutterSecureStorage? storage})
       : _client = client ?? http.Client(),
@@ -53,10 +44,6 @@ class AuthService {
   String? get username => _username;
   bool get hasSession => _jwt != null;
 
-  /// استعادة الجلسة المحفوظة عند إقلاع التطبيق (قراءة محلية فقط، بلا شبكة).
-  ///
-  /// يُعاد ربط توكن الإشعارات بالجلسة — إن لم يكن توكن FCM جاهزاً بعد
-  /// فسيكفل مسار `PushService.initialize` بالتسجيل عند اكتماله.
   Future<bool> restoreSession() async {
     try {
       _jwt = await _storage.read(key: _jwtKey);
@@ -67,15 +54,11 @@ class AuthService {
       _username = null;
     }
     if (_jwt != null) {
-      PushService.instance.setAuthToken(_jwt);
+      await PushService.instance.setAuthToken(_jwt);
     }
     return _jwt != null;
   }
 
-  /// تسجيل الدخول عبر `POST /api/auth/login`.
-  ///
-  /// عند النجاح: يُحفظ JWT محلياً ويُربط بخدمة الإشعارات —
-  /// الذي بدوره يسجّل توكن FCM لدى الخادم فوراً.
   Future<AuthResult> login(String username, String password) async {
     final u = username.trim();
     try {
@@ -101,33 +84,63 @@ class AuthService {
       _username = (user?['username'] as String?) ?? u;
       await _storage.write(key: _jwtKey, value: token);
       await _storage.write(key: _usernameKey, value: _username!);
-      // ★ نقطة الربط: توفر الجلسة ⇒ تسجيل توكن FCM لدى الخادم.
       await PushService.instance.setAuthToken(token);
       return AuthResult.ok(_username!);
     } on TimeoutException {
       return const AuthResult.failure('انتهت مهلة الاتصال بالخادم');
     } catch (e) {
       debugPrint('[auth] login failed: $e');
-      return const AuthResult.failure(
-          'تعذر الوصول إلى الخادم — تحقق من الاتصال');
+      return const AuthResult.failure('تعذر الوصول إلى الخادم — تحقق من الاتصال');
     }
   }
 
-  /// تسجيل الخروج:
-  /// 1. إلغاء تسجيل توكن FCM لدى الخادم (`POST /api/push/unregister`)
-  ///    — يتطلب الجلسة، لذا يحدث قبل مسحها.
-  /// 2. فصل ربط الإشعارات عن الجلسة.
-  /// 3. مسح JWT محلياً.
+  /// Permanently deletes the authenticated account after password re-entry.
+  /// The server removes the account's server-side records and invalidates its
+  /// sessions. Local credentials are cleared only after a successful response.
+  Future<bool> deleteAccount(String password) async {
+    final token = _jwt;
+    if (token == null || password.isEmpty) return false;
+
+    try {
+      final response = await _client.post(
+        Uri.parse('${Config.apiBase}/api/account/wipe'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({'password': password}),
+      );
+      if (response.statusCode != 200) return false;
+
+      // The server already deleted the device-token association by cascade.
+      // Do not call unregister after deletion: the account no longer exists.
+      _jwt = null;
+      _username = null;
+      await PushService.instance.setAuthToken(null);
+      try {
+        await _storage.delete(key: _jwtKey);
+        await _storage.delete(key: _usernameKey);
+      } catch (e) {
+        // Memory auth is still cleared; report local secure-storage failure.
+        debugPrint('[auth] local credential cleanup failed after server deletion: $e');
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[auth] account deletion request failed: $e');
+      return false;
+    }
+  }
+
   Future<void> logout() async {
     final fcm = PushService.instance.token;
     if (fcm != null) {
       try {
         await PushService.instance.api.unregisterToken(fcm);
       } catch (e) {
-        debugPrint('[auth] push unregister failed (تجاهل): $e');
+        debugPrint('[auth] push unregister failed (ignored): $e');
       }
     }
-    PushService.instance.setAuthToken(null);
+    await PushService.instance.setAuthToken(null);
     _jwt = null;
     _username = null;
     await _storage.delete(key: _jwtKey);
@@ -137,7 +150,6 @@ class AuthService {
   void dispose() => _client.close();
 }
 
-/// وحدة تحكم الجلسة للواجهة — ChangeNotifier يعرض حالة المصادقة.
 class AuthController extends ChangeNotifier {
   AuthController({AuthService? service}) : _service = service ?? AuthService();
 
@@ -146,39 +158,47 @@ class AuthController extends ChangeNotifier {
   bool _restoring = true;
   bool _busy = false;
 
-  /// هل استعادة الجلسة عند الإقلاع جارية؟
   bool get restoring => _restoring;
-
-  /// هل عملية دخول/خروج جارية الآن؟ (لإبطال زر الإرسال)
   bool get busy => _busy;
-
   bool get isAuthenticated => _service.hasSession;
   String? get username => _service.username;
 
-  /// استعادة الجلسة المحفوظة — تُستدعى مرة عند الإقلاع قبل runApp.
   Future<void> restore() async {
     await _service.restoreSession();
     _restoring = false;
     notifyListeners();
   }
 
-  /// تسجيل الدخول — يعيد النتيجة (لعرض الخطأ في الواجهة)،
-  /// وعند النجاح يُعاد بناء [AuthGate] تلقائياً ويُعرض الرئيسية.
   Future<AuthResult> login(String username, String password) async {
     _busy = true;
     notifyListeners();
-    final result = await _service.login(username, password);
-    _busy = false;
-    notifyListeners();
-    return result;
+    try {
+      return await _service.login(username, password);
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
   }
 
-  /// تسجيل الخروج — يلغي تسجيل الإشعارات ثم يمسح الجلسة.
+  Future<bool> deleteAccount(String password) async {
+    _busy = true;
+    notifyListeners();
+    try {
+      return await _service.deleteAccount(password);
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> logout() async {
     _busy = true;
     notifyListeners();
-    await _service.logout();
-    _busy = false;
-    notifyListeners();
+    try {
+      await _service.logout();
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
   }
 }
