@@ -130,7 +130,7 @@ jobs:
           set -euo pipefail
           CI_STORE_PASSWORD="$(openssl rand -hex 24)"
           CI_KEY_PASSWORD="$(openssl rand -hex 24)"
-          keytool -genkeypair -noprompt -storetype JKS \
+          keytool -genkeypair -noprompt -storetype JKS -keyalg RSA -keysize 2048 \
             -keystore android/app/ci-upload.jks \
             -storepass "$CI_STORE_PASSWORD" -keypass "$CI_KEY_PASSWORD" \
             -alias ci-upload -dname "CN=Rasan CI,O=Rasan,C=SA" -validity 2
