@@ -10,70 +10,110 @@ permissions:
 
 jobs:
   aab:
-    name: Build Android App Bundle
+    name: Build signed Android App Bundle
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: mobile
+    env:
+      API_BASE: ${{ vars.RASAN_API_BASE }}
+      TURN_URL: ${{ vars.RASAN_TURN_URL }}
+      TURN_USER: ${{ secrets.RASAN_TURN_USER }}
+      TURN_PASS: ${{ secrets.RASAN_TURN_PASS }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
     steps:
       - uses: actions/checkout@v7
 
-      # Gradle/Kotlin في المشروع موجه على JVM 17 صراحة (build.gradle.kts)
-      - uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: subosito/flutter-action@v2
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # ملاحظة أمنية للمستودع: لا flutter create . إطلاقاً — مجلدات
-      # android/ مرفوعة إلى Git وتخصيصاتها يدوية.
-
-      - name: Configure release signing (when secrets provided)
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Validate production configuration and signing inputs
+        shell: bash
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            mkdir -p android/app/upload-keystore
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore/rasan-upload-key.jks
-            cat << 'PROPS' > android/key.properties
-storeFile=app/upload-keystore/rasan-upload-key.jks
-storePassword=ANDROID_KEYSTORE_PASSWORD
-keyAlias=ANDROID_KEY_ALIAS
-keyPassword=ANDROID_KEY_PASSWORD
-PROPS
-            python3 - << 'PY'
-p = "android/key.properties"
-import os
-s = open(p, encoding="utf-8").read()
-s = s.replace("ANDROID_KEYSTORE_PASSWORD", os.environ["ANDROID_KEYSTORE_PASSWORD"])
-s = s.replace("ANDROID_KEY_ALIAS", os.environ["ANDROID_KEY_ALIAS"])
-s = s.replace("ANDROID_KEY_PASSWORD", os.environ["ANDROID_KEY_PASSWORD"])
-open(p, "w", encoding="utf-8").write(s)
-PY
-            echo "Release signing configured from GitHub Secrets"
-          else
-            echo "Release signing secrets not set; build.gradle.kts will fall back to debug signing"
+          set -euo pipefail
+
+          if [[ -z "${API_BASE}" ]]; then
+            echo "::error::Repository variable RASAN_API_BASE is required."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          value = os.environ["API_BASE"]
+          parsed = urlsplit(value)
+          if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+              raise SystemExit("RASAN_API_BASE must be an absolute HTTPS URL without embedded credentials.")
+          PY
+
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Required signing secret is missing: ${name}"
+              exit 1
+            fi
+          done
+
+          if [[ -n "${TURN_URL}" && ( -z "${TURN_USER}" || -z "${TURN_PASS}" ) ]]; then
+            echo "::error::RASAN_TURN_URL requires both RASAN_TURN_USER and RASAN_TURN_PASS."
+            exit 1
+          fi
+          if [[ -z "${TURN_URL}" && ( -n "${TURN_USER}" || -n "${TURN_PASS}" ) ]]; then
+            echo "::error::TURN credentials cannot be configured without RASAN_TURN_URL."
+            exit 1
           fi
 
-      - name: Pub get
+      - name: Configure upload keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/upload-keystore
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > android/app/upload-keystore/rasan-upload-key.jks
+          test -s android/app/upload-keystore/rasan-upload-key.jks
+          printf 'storeFile=app/upload-keystore/rasan-upload-key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "${ANDROID_KEYSTORE_PASSWORD}" "${ANDROID_KEY_ALIAS}" "${ANDROID_KEY_PASSWORD}" > android/key.properties
+          keytool -list -keystore android/app/upload-keystore/rasan-upload-key.jks \
+            -storepass "${ANDROID_KEYSTORE_PASSWORD}" -alias "${ANDROID_KEY_ALIAS}" >/dev/null
+
+      - name: Install dependencies
         run: flutter pub get
 
-      - name: Build App Bundle (release)
-        run: flutter build appbundle --release
+      - name: Build release AAB with explicit production endpoints
+        run: |
+          set -euo pipefail
+          args=(--release --dart-define="API_BASE=${API_BASE}")
+          if [[ -n "${TURN_URL}" ]]; then
+            args+=(--dart-define="TURN_URL=${TURN_URL}")
+            args+=(--dart-define="TURN_USER=${TURN_USER}")
+            args+=(--dart-define="TURN_PASS=${TURN_PASS}")
+          fi
+          flutter build appbundle "${args[@]}"
 
-      - name: Collect store listing check
+      - name: Verify AAB exists and is signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          aab="build/app/outputs/bundle/release/app-release.aab"
+          test -s "${aab}"
+          jarsigner -verify -verbose -certs "${aab}" >/dev/null
+          echo "Signed AAB verified."
+
+      - name: Verify store listing assets
         working-directory: .
         run: |
-          test -f mobile/docs/store/listing-ar.md || (echo "mobile/docs/store/listing-ar.md missing" && exit 1)
-          test -f mobile/docs/store/listing-en.md || (echo "mobile/docs/store/listing-en.md missing" && exit 1)
-          echo "store listing text assets present"
+          test -f mobile/docs/store/listing-ar.md
+          test -f mobile/docs/store/listing-en.md
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@v4
