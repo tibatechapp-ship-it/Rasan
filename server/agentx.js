@@ -99,7 +99,14 @@ function createAgentXRouter({
       if (!response || !response.ok) {
         return res.status(502).json({ error: "assistant_upstream_error", requestId });
       }
-      const result = await response.json();
+      const raw = await response.text();
+      if (typeof raw !== "string" || raw.length > 32768) {
+        return res.status(502).json({ error: "assistant_invalid_response", requestId });
+      }
+      let result;
+      try { result = JSON.parse(raw); } catch {
+        return res.status(502).json({ error: "assistant_invalid_response", requestId });
+      }
       if (!result || typeof result.reply !== "string" || !result.reply.trim() || result.reply.length > MAX_TEXT_CHARS) {
         return res.status(502).json({ error: "assistant_invalid_response", requestId });
       }
