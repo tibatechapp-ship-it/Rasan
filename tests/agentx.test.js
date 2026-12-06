@@ -4,7 +4,7 @@ import agentx from '../server/agentx.js';
 
 const { createAgentXRouter } = agentx;
 
-function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true, serviceUrl = 'http://agentx.internal:8000' } = {}) {
+function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true, serviceUrl = 'http://agentx.internal:8000', resolveAssistantScope = async () => ({ tenantId: 'tenant-1', businessId: 'business-1', assistantId: 'assistant-1' }) } = {}) {
   const calls = [];
   const db = {
     prepare(sql) {
@@ -26,6 +26,7 @@ function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true
     db,
     enabled,
     serviceUrl,
+    resolveAssistantScope,
     serviceToken: 'x'.repeat(40),
     fetchImpl: fetchImpl || (async () => ({ ok: true, json: async () => ({ reply: 'أهلاً' }) })),
   }));
@@ -82,8 +83,10 @@ describe('RASAN AgentX privacy handoff', () => {
     expect(result.body.reply).toBe('تم');
     expect(request.url).toBe('http://agentx.internal:8000/v1/assistant/respond');
     expect(request.options.headers.authorization).toMatch(/^Bearer /);
-    expect(request.payload.tenant_id).toBe('42');
+    expect(request.payload.tenant_id).toBe('tenant-1');
     expect(request.payload.tenant_id).not.toBe('attacker');
+    expect(request.payload.business_id).toBe('business-1');
+    expect(request.payload.assistant_id).toBe('assistant-1');
     expect(request.payload.actor_id).toBe('42');
     expect(request.payload.conversation_ref).toBe('7');
     expect(request.payload.consent).toBe(true);
@@ -98,6 +101,18 @@ describe('RASAN AgentX privacy handoff', () => {
     expect(result.status).toBe(502);
     expect(result.body.error).toBe('assistant_upstream_error');
     expect(result.body).not.toHaveProperty('secret');
+  });
+
+  it('fails closed when no server-side business assistant profile is configured', async () => {
+    let called = false;
+    const { app } = makeApp({
+      resolveAssistantScope: null,
+      fetchImpl: async () => { called = true; },
+    });
+    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    expect(result.status).toBe(503);
+    expect(result.body.error).toBe('assistant_scope_unconfigured');
+    expect(called).toBe(false);
   });
 
   it('rejects a cleartext public upstream URL before sending the service token', async () => {
