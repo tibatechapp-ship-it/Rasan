@@ -71,9 +71,14 @@ function createAgentXRouter({
     }
 
     // Authorize membership only. Never load message rows or ciphertext here.
-    const membership = db.prepare(
-      "SELECT c.id, c.type FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id WHERE c.id = ? AND m.user_id = ?"
-    ).get(conversationId, req.user.id);
+    let membership;
+    try {
+      membership = db.prepare(
+        "SELECT c.id, c.type FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id WHERE c.id = ? AND m.user_id = ?"
+      ).get(conversationId, req.user.id);
+    } catch {
+      return res.status(503).json({ error: "assistant_scope_unavailable" });
+    }
     if (!membership) return res.status(404).json({ error: "conversation_not_found" });
 
     // Fail closed until RASAN has a server-side business/assistant profile resolver.
