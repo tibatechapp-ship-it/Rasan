@@ -21,10 +21,10 @@ The current PR now adds `server/agentx.js` and mounts it at `POST /api/assistant
 - The route uses Rasan's existing `authRequired` middleware and verifies that the authenticated user belongs to the referenced conversation.
 - The client must send `consent: true` and the selected plaintext in `text`; the server does not query message rows, read ciphertext, decrypt, or persist the prompt/response.
 - The service call is private-configured through `AGENTX_SERVICE_URL` and `AGENTX_SERVICE_TOKEN` (minimum 32 characters). The feature remains disabled unless `RASAN_AGENTX_ENABLED=true`.
-- The upstream contract is `POST /v1/assistant/respond`; the adapter sends tenant/actor IDs derived from the authenticated user, a conversation reference, locale, request ID, and the explicitly submitted text. It enforces an 8,000-character text limit and a 15-second timeout.
+- The upstream contract is `POST /v1/assistant/respond`; the adapter requires a server-side `resolveAssistantScope` callback to supply tenant, business, and assistant IDs. That resolver is intentionally not wired yet because Rasan has no business/assistant profile schema. Therefore the mounted route fails closed with `assistant_scope_unconfigured` even if its feature flag is mistakenly enabled. Once configured, it sends the resolved scope, authenticated actor ID, conversation reference, locale, request ID, and explicitly submitted text. It enforces an 8,000-character text limit and a 15-second timeout.
 - The adapter returns only a bounded `reply` field and does not expose upstream error bodies.
 
-This is an integration seam, not a running AgentX service. There is no Python endpoint in Rasan yet, no assistant/business profile table, no durable cross-process memory, no business-owner permission model, no tool execution route, and no client UI. Do not set the feature flag in production until those pieces and the security review are complete.
+This is an integration seam, not a running AgentX service. There is no Python endpoint in Rasan yet, no assistant/business profile table or resolver, no durable cross-process memory, no business-owner permission model, no tool execution route, and no client UI. Do not set the feature flag in production until those pieces and the security review are complete.
 
 ## Required integration shape
 
