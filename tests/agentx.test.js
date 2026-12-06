@@ -34,6 +34,10 @@ function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true
 
 async function post(app, body) {
   const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
   try {
     const address = server.address();
     const response = await fetch(`http://127.0.0.1:${address.port}/assistant/respond`, {
