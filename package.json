@@ -11,7 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "for f in web/*.js tests/*.js vitest.config.js; do node --check \"$f\" || exit 1; done && echo 'lint: ok'",
+    "lint": "for f in web/*.js web/*.mjs tests/*.js server/*.js vitest.config.js; do node --check \"$f\" || exit 1; done && echo 'lint: ok'",
     "verify": "npm run lint && npm test && npm run test:web",
     "test:web": "node --test \"web/*.test.mjs\""
   },
