@@ -10,6 +10,11 @@ function configuredServiceUrl(raw) {
     const url = new URL(raw);
     if (!["http:", "https:"].includes(url.protocol)) return null;
     if (url.username || url.password || url.search || url.hash) return null;
+    const privateHttpHost = url.hostname === "localhost"
+      || url.hostname === "127.0.0.1"
+      || url.hostname === "::1"
+      || url.hostname.endsWith(".internal");
+    if (url.protocol === "http:" && !privateHttpHost) return null;
     return url.toString().replace(/\/$/, "");
   } catch {
     return null;
