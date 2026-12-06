@@ -38,6 +38,7 @@ function createAgentXRouter({
   serviceToken = process.env.AGENTX_SERVICE_TOKEN,
   fetchImpl = globalThis.fetch,
   timeoutMs = SERVICE_TIMEOUT_MS,
+  resolveAssistantScope = null,
 } = {}) {
   if (typeof authRequired !== "function") throw new TypeError("authRequired is required");
   if (!db || typeof db.prepare !== "function") throw new TypeError("db is required");
@@ -75,10 +76,29 @@ function createAgentXRouter({
     ).get(conversationId, req.user.id);
     if (!membership) return res.status(404).json({ error: "conversation_not_found" });
 
+    // Fail closed until RASAN has a server-side business/assistant profile resolver.
+    // A client-supplied tenant or business ID is never accepted as authority.
+    if (typeof resolveAssistantScope !== "function") {
+      return res.status(503).json({ error: "assistant_scope_unconfigured" });
+    }
+    let scope;
+    try {
+      scope = await resolveAssistantScope({ db, user: req.user, conversation: membership });
+    } catch {
+      return res.status(503).json({ error: "assistant_scope_unavailable" });
+    }
+    if (!scope || typeof scope.tenantId !== "string" || !scope.tenantId
+      || typeof scope.businessId !== "string" || !scope.businessId
+      || typeof scope.assistantId !== "string" || !scope.assistantId) {
+      return res.status(403).json({ error: "assistant_not_enabled_for_business" });
+    }
+
     const requestId = randomUUID();
     const payload = {
       request_id: requestId,
-      tenant_id: String(req.user.id),
+      tenant_id: scope.tenantId,
+      business_id: scope.businessId,
+      assistant_id: scope.assistantId,
       actor_id: String(req.user.id),
       conversation_ref: String(conversationId),
       conversation_type: membership.type,
