@@ -1,0 +1,70 @@
+# RASAN AgentX — integration design and release gates
+
+## Decision
+
+AgentX is the intelligent assistant capability of Rasan, intended to provide a business-assistant experience comparable in interaction style to WhatsApp Business assistants. It is not a separate consumer product and it is not a replacement for Rasan's end-to-end encrypted messaging.
+
+The integration target is this repository: `tibatechapp-ship-it/Rasan`. The current Rasan application remains the system of record for identity, conversations, membership, and message delivery. AgentX remains a separately deployable Python runtime behind a narrow internal adapter.
+
+## Verified repository boundary
+
+- Rasan's primary server is Node.js/Express with Socket.IO and SQLite.
+- Rasan authenticates users with JWTs in `server/auth.js`.
+- Message payloads are stored and relayed as ciphertext in `server/server.js`; the server does not have plaintext message content to hand to an assistant.
+- AgentX v0.8.0 is a Python package/CLI with `RasanBridge`, specialist agents, memory, tool registry, MCP support, durable journals, and human approval gates.
+- AgentX's default provider is deterministic. Cloud model calls require explicit `RASAN_ALLOW_CLOUD=1` and a configured endpoint.
+
+## Required integration shape
+
+1. **Business assistant identity**: introduce an explicit business/agent identity and owner-controlled configuration. Do not silently treat ordinary personal accounts as businesses.
+2. **Conversation binding**: bind an assistant to an explicitly enabled business conversation. Verify membership/ownership on every request; never trust a client-supplied user or tenant ID.
+3. **E2EE boundary**: the Node server must not decrypt messages or forward ciphertext as if it were prompt text. The client may invoke the assistant only after an explicit user action and pass the selected plaintext to the authenticated assistant endpoint. Any future server-side bot conversation must define a separate, explicit encryption/key model and user disclosure.
+4. **Node-to-Python boundary**: run AgentX as an internal service, not as arbitrary Python execution inside the Node server. Authenticate service-to-service calls, apply request size/time limits, and keep the Python service private (no public unauthenticated listener).
+5. **Tenant isolation**: derive tenant and user scope from verified server-side identity. Persist memory, sessions, journals, approvals, and audit records with tenant/user scope. Do not rely on AgentX's current in-process dictionaries for multi-worker production.
+6. **Tool governance**: allow-list tools per business; destructive actions remain blocked until a one-time, user-bound approval is confirmed. Record who requested, approved, and executed each action.
+7. **Data protection**: never send E2EE keys, ciphertext, credentials, or unrelated conversation history to model providers. Cloud providers remain opt-in and endpoint-configured. Define retention/deletion for prompts, memory, journals, generated files, and audit events.
+8. **User experience**: expose the assistant as an explicit business-assistant participant/action, with visible AI disclosure, pause/disable controls, and a human handoff path.
+
+## Proposed API contract (not yet implemented)
+
+- Node gateway: authenticated Rasan route, e.g. `POST /api/assistant/message`.
+- Request: server-derived `user_id`, `business_id`, `conversation_id`, client-generated idempotency key, selected plaintext message, and explicitly selected attachment metadata.
+- Python service: private `POST /v1/messages`; validates schema and tenant binding, then calls `RasanBridge.handle_message`.
+- Response: `reply_id`, reply text, specialist, evidence summary, approval-required state, and declared limitations. No raw internal chain-of-thought.
+- Approval: a separate authenticated endpoint bound to the same user, tenant, task, and one-time approval token.
+
+These paths are design names only; no public endpoint is claimed to exist yet.
+
+## Security findings carried forward from AgentX v0.8.0 review
+
+- The AST sandbox is defense-in-depth, not a security boundary for hostile code. Production execution of untrusted code requires OS/container isolation (e.g. unprivileged container, seccomp/AppArmor, no network by default, read-only filesystem, resource limits).
+- AgentX's current user memory, rate limits, and delivery cache are process-local. They are not sufficient for horizontally scaled production until backed by a shared, tenant-scoped store and atomic idempotency.
+- The PDF and Arabic shaping dependencies must be installed and tested in the target deployment image.
+- Tool permissions must be narrower than the full development registry when exposed to business users.
+
+## Staged delivery
+
+### Stage A — package import (not yet complete)
+- Bring the reviewed AgentX source and tests into this repository under `agentx/`.
+- Add a pinned Python runtime/dependency lock and an isolated test workflow.
+- Preserve AgentX's own tests and provenance; exclude caches, generated bytecode, and local runtime data.
+
+### Stage B — internal service
+- Add a private Python service wrapper with health/readiness checks, strict request/response schemas, authentication, timeouts, and structured audit events.
+- Add Node gateway integration behind a disabled-by-default feature flag.
+- No automatic execution of destructive tools.
+
+### Stage C — business product
+- Add business/agent configuration, permissions, conversation binding, human handoff, retention controls, and UI.
+- Add multi-tenant, cross-process, concurrency, abuse, and privacy tests.
+
+### Release gates
+- AgentX tests pass in the pinned target Python version, including PDF dependencies.
+- Rasan's existing Node, web, Flutter, E2E, security, and dependency gates remain green.
+- Cross-tenant access tests prove isolation for memory, files, approvals, journals, and idempotency.
+- E2E tests prove encrypted ordinary conversations are not silently exposed to AgentX.
+- Security review approves the service boundary and OS-level isolation before enabling tools that execute code or perform external side effects.
+
+## Current status
+
+This document records the integration decision and required architecture. It does **not** claim that AgentX source has already been imported, that an HTTP service or UI exists, or that the assistant is enabled in production. The current change is intentionally limited to this integration specification so existing Rasan behavior and open PRs remain untouched.
