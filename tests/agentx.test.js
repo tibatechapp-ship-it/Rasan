@@ -4,7 +4,7 @@ import agentx from '../server/agentx.js';
 
 const { createAgentXRouter } = agentx;
 
-function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true } = {}) {
+function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true, serviceUrl = 'http://agentx.internal:8000' } = {}) {
   const calls = [];
   const db = {
     prepare(sql) {
@@ -25,7 +25,7 @@ function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true
     },
     db,
     enabled,
-    serviceUrl: 'http://agentx.internal:8000',
+    serviceUrl,
     serviceToken: 'x'.repeat(40),
     fetchImpl: fetchImpl || (async () => ({ ok: true, json: async () => ({ reply: 'أهلاً' }) })),
   }));
@@ -70,15 +70,16 @@ describe('RASAN AgentX privacy handoff', () => {
     const { app } = makeApp({
       fetchImpl: async (url, options) => {
         request = { url, options, payload: JSON.parse(options.body) };
-        return { ok: true, json: async () => ({ reply: 'تم' }) };
+        return { ok: true, text: async () => JSON.stringify({ reply: 'تم' }) };
       },
     });
-    const result = await post(app, { conversationId: 7, text: 'نص وافق المستخدم على إرساله', consent: true });
+    const result = await post(app, { conversationId: 7, text: 'نص وافق المستخدم على إرساله', consent: true, tenant_id: 'attacker', userId: 999 });
     expect(result.status).toBe(200);
     expect(result.body.reply).toBe('تم');
     expect(request.url).toBe('http://agentx.internal:8000/v1/assistant/respond');
     expect(request.options.headers.authorization).toMatch(/^Bearer /);
     expect(request.payload.tenant_id).toBe('42');
+    expect(request.payload.tenant_id).not.toBe('attacker');
     expect(request.payload.actor_id).toBe('42');
     expect(request.payload.conversation_ref).toBe('7');
     expect(request.payload.consent).toBe(true);
