@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,follow">
+  <title>حذف حساب رسن</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #101827; color: #f4f7fb; }
+    main { width: min(100%, 520px); box-sizing: border-box; padding: 28px; border: 1px solid #34445d; border-radius: 18px; background: #182438; }
+    h1 { margin-top: 0; } p, li { line-height: 1.7; color: #d4deec; }
+    label { display: block; margin: 16px 0 6px; }
+    input { box-sizing: border-box; width: 100%; padding: 13px; border: 1px solid #60718b; border-radius: 9px; background: #0e1726; color: inherit; }
+    button { width: 100%; margin-top: 20px; padding: 13px; border: 0; border-radius: 9px; background: #b42336; color: white; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #status { min-height: 1.5em; margin-top: 16px; }
+    .warning { border-right: 3px solid #e3a53d; padding-right: 12px; }
+    .en { direction: ltr; text-align: left; border-top: 1px solid #34445d; margin-top: 28px; padding-top: 18px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>طلب حذف حساب رسن</h1>
+  <p class="warning">هذا الإجراء نهائي. بعد التحقق من كلمة المرور سيُحذف حسابك وبياناته من خوادم رسن، ولا يمكن التراجع عنه.</p>
+  <ul>
+    <li>حذف بيانات الحساب والجلسات ورموز الإشعارات والنسخ الاحتياطية للمفاتيح.</li>
+    <li>حذف الرسائل التي أرسلتها والقصص والمرفقات التي رفعتها.</li>
+    <li>تبقى رسائل المشاركين الآخرين في المحادثات المشتركة، وتبقى المحادثة إذا كان لها أعضاء آخرون.</li>
+  </ul>
+  <form id="delete-form">
+    <label for="username">اسم المستخدم</label>
+    <input id="username" name="username" autocomplete="username" required maxlength="24">
+    <label for="password">كلمة المرور</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="72">
+    <button id="submit" type="submit">التحقق وحذف الحساب نهائياً</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <section class="en" lang="en">
+    <h2>Delete your Rasan account</h2>
+    <p>Account deletion is permanent. After password verification, Rasan deletes your account and associated server-side data.</p>
+    <p>Your sent messages, stories, uploaded attachments, sessions, push tokens and key backups are deleted. Messages authored by other participants remain in shared conversations; a conversation remains if other members still belong to it.</p>
+    <p>Enter your Rasan username and password in the form above to authenticate and submit the deletion immediately.</p>
+  </section>
+</main>
+<script>
+(() => {
+  const form = document.getElementById('delete-form');
+  const button = document.getElementById('submit');
+  const status = document.getElementById('status');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const username = document.getElementById('username').value.trim();
+    const password = document.getElementById('password').value;
+    if (!username || !password) return;
+    button.disabled = true;
+    status.textContent = 'جارٍ التحقق من الحساب وتنفيذ طلب الحذف…';
+    try {
+      const login = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      if (!login.ok) throw new Error('تعذر التحقق من بيانات الدخول.');
+      const session = await login.json();
+      if (!session.token) throw new Error('استجابة المصادقة غير صالحة.');
+      const deletion = await fetch('/api/account/wipe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + session.token
+        },
+        body: JSON.stringify({ password })
+      });
+      const result = await deletion.json().catch(() => ({}));
+      if (!deletion.ok || result.ok !== true) {
+        throw new Error(deletion.status === 403
+          ? 'لا يمكن حذف هذا النوع من الحسابات عبر هذه الصفحة.'
+          : 'لم يكتمل الحذف. تحقق من كلمة المرور وحاول مجدداً.');
+      }
+      document.getElementById('password').value = '';
+      status.textContent = result.file_cleanup_failures
+        ? 'حُذف الحساب، لكن تعذر حذف بعض ملفات المرفقات تلقائياً. يلزم تدخل دعم رسن.'
+        : 'تم حذف الحساب وبياناته بنجاح.';
+      form.reset();
+    } catch (error) {
+      status.textContent = error.message || 'تعذر تنفيذ الطلب حالياً.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>

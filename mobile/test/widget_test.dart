@@ -70,7 +70,7 @@ void main() {
       await tester.tap(find.text('تسجيل الدخول'));
       await tester.pump();
 
-      expect(find.text('أحرف إنجليزية وأرقام وشرطة سفلية (3-24)'),
+      expect(find.text('3-24 حرفاً إنجليزياً أو رقماً أو _'),
           findsOneWidget);
       expect(networkCalls, 0);
     });
@@ -142,6 +142,7 @@ void main() {
 
       await tester.pumpWidget(_wrap(
         theme: theme,
+        auth: AuthController(service: AuthService()),
         notif: NotificationPreferences(api: PushApi(client: MockClient(
           (req) async => http.Response('{}', 200),
         ))),
@@ -172,6 +173,7 @@ void main() {
 
       await tester.pumpWidget(_wrap(
         theme: theme,
+        auth: AuthController(service: AuthService()),
         notif: notif,
         child: const SettingsScreen(),
       ));

@@ -28,3 +28,8 @@ server/data/
 test.sh
 test.sh
 test-results/
+
+# Android signing secrets
+key.properties
+*.jks
+*.keystore

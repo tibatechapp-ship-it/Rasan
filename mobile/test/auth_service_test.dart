@@ -90,6 +90,53 @@ void main() {
       expect(service.hasSession, isFalse);
     });
 
+
+    test('deleteAccount: يطلب الحذف بمصادقة ثم يمسح الجلسة المحلية', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'rasan_jwt': 'jwt-delete',
+        'rasan_username': 'ahmad',
+      });
+      final service = AuthService(
+        client: MockClient((req) async {
+          expect(req.method, 'POST');
+          expect(req.url.toString(), endsWith('/api/account/wipe'));
+          expect(req.headers['Authorization'], 'Bearer jwt-delete');
+          expect(jsonDecode(req.body), {'password': 'secret123'});
+          return http.Response(
+            jsonEncode({'ok': true, 'wiped': {}, 'file_cleanup_failures': 0}),
+            200,
+          );
+        }),
+      );
+
+      await service.restoreSession();
+      expect(service.hasSession, isTrue);
+      expect(await service.deleteAccount('secret123'), 0);
+      expect(service.hasSession, isFalse);
+      expect(service.username, isNull);
+      expect(await const FlutterSecureStorage().read(key: 'rasan_jwt'), isNull);
+      expect(await const FlutterSecureStorage().read(key: 'rasan_username'), isNull);
+      expect(PushService.instance.api.hasAuth, isFalse);
+    });
+
+    test('deleteAccount: فشل الخادم لا يمسح الجلسة المحلية', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'rasan_jwt': 'jwt-retain',
+        'rasan_username': 'ahmad',
+      });
+      final service = AuthService(
+        client: MockClient((req) async => http.Response(
+          jsonEncode({'error': 'wrong password'}),
+          401,
+        )),
+      );
+
+      await service.restoreSession();
+      expect(await service.deleteAccount('wrong'), isNull);
+      expect(service.hasSession, isTrue);
+      expect(await const FlutterSecureStorage().read(key: 'rasan_jwt'), 'jwt-retain');
+    });
+
     test('logout: يمسح الجلسة ويحذف المخزن (بلا توكن FCM لا يوجد طلب إلغاء)',
         () async {
       FlutterSecureStorage.setMockInitialValues({
