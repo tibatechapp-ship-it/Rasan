@@ -4,7 +4,7 @@ import agentx from '../server/agentx.js';
 
 const { createAgentXRouter } = agentx;
 
-function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true, serviceUrl = 'http://agentx.internal:8000', resolveAssistantScope = async () => ({ tenantId: 'tenant-1', businessId: 'business-1', assistantId: 'assistant-1' }) } = {}) {
+function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, membershipError = false, enabled = true, serviceUrl = 'http://agentx.internal:8000', resolveAssistantScope = async () => ({ tenantId: 'tenant-1', businessId: 'business-1', assistantId: 'assistant-1' }) } = {}) {
   const calls = [];
   const db = {
     prepare(sql) {
@@ -12,6 +12,7 @@ function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, enabled = true
       expect(sql).not.toMatch(/messages|ciphertext/i);
       return { get: (...args) => {
         calls.push({ sql, args });
+        if (membershipError) throw new Error('database unavailable');
         return membership;
       } };
     },
@@ -101,6 +102,18 @@ describe('RASAN AgentX privacy handoff', () => {
     expect(result.status).toBe(502);
     expect(result.body.error).toBe('assistant_upstream_error');
     expect(result.body).not.toHaveProperty('secret');
+  });
+
+  it('fails closed when the conversation membership lookup fails', async () => {
+    let called = false;
+    const { app } = makeApp({
+      membershipError: true,
+      fetchImpl: async () => { called = true; },
+    });
+    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    expect(result.status).toBe(503);
+    expect(result.body.error).toBe('assistant_scope_unavailable');
+    expect(called).toBe(false);
   });
 
   it('fails closed when no server-side business assistant profile is configured', async () => {
