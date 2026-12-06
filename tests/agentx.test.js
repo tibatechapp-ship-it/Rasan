@@ -96,6 +96,18 @@ describe('RASAN AgentX privacy handoff', () => {
     expect(result.body).not.toHaveProperty('secret');
   });
 
+  it('rejects a cleartext public upstream URL before sending the service token', async () => {
+    let called = false;
+    const { app } = makeApp({
+      serviceUrl: 'http://public.example.com',
+      fetchImpl: async () => { called = true; },
+    });
+    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    expect(result.status).toBe(503);
+    expect(result.body.error).toBe('assistant_unavailable');
+    expect(called).toBe(false);
+  });
+
   it('keeps the feature disabled unless explicitly enabled', async () => {
     let called = false;
     const { app } = makeApp({ enabled: false, fetchImpl: async () => { called = true; } });
