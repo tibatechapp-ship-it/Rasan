@@ -24,6 +24,14 @@ jobs:
           test -f package.json || { echo "package.json missing"; exit 1; }
           node -e "const s=require('./package.json').scripts||{}; if(!s.test){console.error('no test script');process.exit(1)}"
 
+      # The vendored Python agent is a plain folder (no submodule), so its
+      # integrity is proven by hash instead of by git plumbing. Fails closed if
+      # agentx/ drifts from VENDORED_SHA.txt; re-sync via scripts/sync-agentx.sh.
+      - name: Verify the vendored agentx tree
+        run: |
+          chmod +x scripts/agentx-tree-sha.sh
+          ./scripts/agentx-tree-sha.sh --check
+
       - name: Install
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi

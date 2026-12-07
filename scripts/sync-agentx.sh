@@ -17,7 +17,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/agentx"
 SRC_URL="${AGENTX_SOURCE_URL:-https://github.com/tibatechapp-ship-it/rasan-agentx}"
-KEEP="VENDORED_SHA.txt NOTICE LICENSE README.md"
+KEEP="VENDORED_SHA.txt NOTICE LICENSE README.md DEPENDENCIES.md"
 
 if ! command -v git >/dev/null 2>&1; then
   echo "ERROR: git not found" >&2
@@ -63,6 +63,17 @@ printf '%s\n' \
 rm -rf "$DEST"
 mv "$WORK/stage" "$DEST"
 
+# The tree hash is stored inside agentx/ itself, so it is written last.
+"$ROOT/scripts/agentx-tree-sha.sh" --write
+
+# The lock is platform-specific and is NOT taken from upstream: it stays in
+# place, but a changed requirements.txt makes it stale.
+if ! git -C "$ROOT" diff --quiet -- "$DEST/requirements.txt"; then
+  echo "WARN: agentx/requirements.txt changed — regenerate agentx/requirements.lock"
+  echo "      (see agentx/DEPENDENCIES.md; hashes must match PyPI)."
+fi
+
 echo "==> agentx/ now at $FULL_SHA ($VERSION)"
 echo "==> REVIEW THE DIFF BEFORE COMMITTING:"
 echo "    git -C '$ROOT' diff --stat agentx/"
+echo "==> then: ./scripts/agentx-tree-sha.sh --check"

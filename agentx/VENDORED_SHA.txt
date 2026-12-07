@@ -1,3 +1,4 @@
 51b2021 (v0.8.0)
 source: https://github.com/tibatechapp-ship-it/rasan-agentx
 date: 2026-12-07
+tree_sha256: 6f4f4f718df9c491bfe9235edcc2f3d8cd83b4611885c5aa5bf9e7c663960e22
