@@ -39,6 +39,20 @@ window.RasanCrypto = (() => {
     return dec.decode(pt);
   }
 
+  // === ربط الشيفرة بهوية الرسالة (AAD فعلي — إصلاح مراجعة E2EE) ===
+  // nonce عشوائي 16 بايت (hex) يضعه المرسل مرة واحدة لكل رسالة، يخزّنه الخادم
+  // ويعيده للمستقبلين. ليس سراً — وظيفته جعل كل شيفرة فريدة الحدود.
+  function newNonce() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  // AAD = بيانات التعريف الثابتة التي يعرفها الطرفان: المحادثة + المرسل + النوع
+  // + nonce. إعادة استخدام نفس الشيفرة في محادثة/مرسل/رسالة أخرى تفشل في
+  // AES-GCM رياضياً، لأن الوسم يُحسب على AAD ولا يمكن إعادة إنتاجه.
+  function messageAad({ conversationId, senderId, type, nonce }) {
+    return `rasan-v1|conv:${conversationId}|from:${senderId}|type:${type || "text"}|nonce:${nonce}`;
+  }
+
   // Random AES-256 key for groups
   async function generateGroupKey() {
     return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
@@ -100,7 +114,7 @@ window.RasanCrypto = (() => {
   }
 
   return {
-    genKeypair, deriveShared, encrypt, decrypt,
+    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     encryptFile, decryptFile,

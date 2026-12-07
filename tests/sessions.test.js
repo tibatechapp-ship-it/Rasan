@@ -9,6 +9,8 @@
 // 5. last_seen بقناع دقيقة: طلبان متتاليان لا يكتبان مرتين (كتابة واحدة/دقيقة كحد أقصى).
 // 6. التحقق الصارم: sid غريب الصيغة 400، sid لمستخدم آخر 404، تصنيف الجهاز الخشن.
 
+// ملاحظة مهلة: عمليات bcrypt يتجاوزها الضغط أحياناً 5s (لوحظ 5048ms تحت حمل
+// السويت الكامل) — قد يتجاوز 5s تحت الحمل، لذا testTimeout في vitest.config.js = 30000.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

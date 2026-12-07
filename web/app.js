@@ -70,6 +70,31 @@ function setMsgStatus(clientId, status) {
 }
 
 /** إرسال فوري إن وُجد اتصال، وإلا حفظ في الطابور — وفي الحالتين عرض متفائل. */
+// ===== AAD للرسائل (إصلاح مراجعة E2EE): تشفير يربط الشيفرة بهوية الرسالة =====
+// كل رسالة يصنعها هذا العميل تحمل nonce عشوائياً في AAD (محادثة + مرسل + نوع
+// + nonce). المستلم يتحقق منه عند الفك: نقل الشيفرة إلى محادثة أخرى أو إعادة
+// بثها برسالة أخرى يفشل. الرسائل القديمة بلا nonce تبقى تُفك كما هي (توافق
+// خلفي صريح) لكن أي رسالة تحمل nonce تفشل إن عُدّل سياقها.
+async function sealMessage(key, plaintext, { conversationId, type }) {
+  const nonce = RasanCrypto.newNonce();
+  const aad = RasanCrypto.messageAad({ conversationId, senderId: state.user.id, type, nonce });
+  const sealed = await RasanCrypto.encrypt(key, plaintext, aad);
+  return { ...sealed, nonce };
+}
+const messageAadFor = (m) => (m.nonce
+  ? RasanCrypto.messageAad({ conversationId: m.conversationId || state.activeConv?.id, senderId: m.senderId, type: m.type, nonce: m.nonce })
+  : undefined);
+// كاشف تكرار العرض: نفس (محادثة، مرسل، nonce) = نفس الرسالة بالضبط
+function claimNonce(m) {
+  if (!m?.nonce) return true;
+  const k = `${m.conversationId}:${m.senderId}:${m.nonce}`;
+  if (!state._seenNonces) state._seenNonces = new Set();
+  if (state._seenNonces.has(k)) return false;
+  state._seenNonces.add(k);
+  if (state._seenNonces.size > 5000) state._seenNonces.clear();
+  return true;
+}
+
 function sendOrQueue(payload, { preview, pendingRender } = {}) {
   payload.clientId = newClientId();
   const connected = !!state.socket?.connected;
@@ -346,7 +371,20 @@ async function connectSocket() {
   bindCallEvents();
   bindGroupCallEvents(); // أحداث المكالمات الجماعية (mesh — server/groupcalls.js)
   // إقرار الخادم: الرسالة حُفظت — مؤشر ✓
-  state.socket.on("message:ack", ({ clientId }) => setMsgStatus(clientId, "sent"));
+  state.socket.on("message:ack", ({ clientId, duplicate }) => {
+    setMsgStatus(clientId, "sent");
+    // إزالة من الطابور عند الإقرار. في حالة duplicate لا يبثّ الخادم حدث
+    // `message` (الصف موجود أصلاً)، فلو انتظرنا `message` لبقي العنصر في
+    // الطابور وأُعيد إرساله بلا نهاية عند كل flush.
+    const box = state.outbox || [];
+    const idx = box.findIndex(o => o.clientId === clientId);
+    if (idx >= 0) { box.splice(idx, 1); saveOutbox(); }
+    if (duplicate) {
+      // النسخة المتفائلة تبقى معروضة (هي الرسالة نفسها) — وسمها «أُرسلت».
+      const el = document.querySelector(`[data-cid="${clientId}"]`);
+      if (el) el.dataset.status = "sent";
+    }
+  });
   state.socket.on("message", async (msg) => {
     // استبدال النسخة المتفائلة للرسائل المُرسلة من هذا الجهاز (بلا تكرار)
     if (msg.clientId && msg.senderId === state.user.id) {
@@ -354,6 +392,7 @@ async function connectSocket() {
       const idx = state.outbox.findIndex(o => o.clientId === msg.clientId);
       if (idx >= 0) { state.outbox.splice(idx, 1); saveOutbox(); }
     }
+    if (!claimNonce(msg)) return; // نفس الرسالة أُعيد بثّها — لا نعرضها مرتين
     if (state.activeConv && msg.conversationId === state.activeConv.id) {
       if (msg.type === "file") {
         const text = await decryptMessage(msg);
@@ -406,11 +445,12 @@ async function connectSocket() {
     if (existed) { state.convs = state.convs.filter(c => c.id !== conversationId); renderList(); }
     if (state.activeConv?.id === conversationId) $("back").click(); // المحادثة ماتت — عُد للقائمة
   });
-  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at }) => {
+  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at, nonce, senderId, conversationId, type }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (!el || !state.activeKey) return;
+    const aad = nonce ? RasanCrypto.messageAad({ conversationId: conversationId || state.activeConv?.id, senderId, type, nonce }) : undefined;
     try {
-      const text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv);
+      const text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv, aad);
       const span = el.querySelector(".text");
       if (span) span.textContent = text;
       const edited = el.querySelector(".edited");
@@ -852,13 +892,16 @@ async function ensureGroupKey(conv) {
 }
 
 async function decryptMessage(m) {
+  // AAD: يُشتق من بيانات الرسالة نفسها (محادثة/مرسل/نوع/nonce) — أي عبث بهذه
+  // الحقول على الخادم أو في النقل يجعل الفك يفشل بدل إظهار نص مزيّف.
+  const aad = messageAadFor(m);
   try {
     // MLS (أسبوع 3): رسائل تاريخية بإبوك أقدم — مفتاحها من الأرشيف المحلي المحدود
     if (state.activeConv?.mls_enabled && typeof RasanMls !== "undefined" && m.key_version && state.activeKeyVersion && m.key_version !== state.activeKeyVersion) {
       const k = await RasanMls.keyForEpoch(state.activeConv.id, m.key_version);
-      if (k) return await RasanCrypto.decrypt(k, m.ciphertext, m.iv);
+      if (k) return await RasanCrypto.decrypt(k, m.ciphertext, m.iv, aad);
     }
-    if (state.activeKey) return await RasanCrypto.decrypt(state.activeKey, m.ciphertext, m.iv);
+    if (state.activeKey) return await RasanCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad);
     return "🔒";
   } catch { return "🔒"; }
 }
@@ -1147,7 +1190,8 @@ async function editMessage(m) {
   if (newText === null || newText === current || !newText.trim()) return;
   if (newText.length > 2000) return showToast(t("maxChars"), "error");
   if (!state.activeKey) return;
-  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, newText.trim());
+  const aad = messageAadFor(m);
+  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, newText.trim(), aad);
   state.socket.emit("message:edit", { messageId: m.id, ciphertext, iv });
 }
 
@@ -1156,9 +1200,9 @@ $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("msg-input").value.trim();
   if (!text || !state.activeKey || !state.activeConv) return;
-  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, text);
+  const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, text, { conversationId: state.activeConv.id, type: "text" });
   sendOrQueue({
-    conversationId: state.activeConv.id, ciphertext, iv, type: "text", ephemeral_ttl: 0,
+    conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "text", ephemeral_ttl: 0,
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
     replyTo: state.replyTo?.id ?? null, // مرجع المعرف فقط — النص المقتبس محلي/مشفر
   }, { preview: text, pendingRender: true });
@@ -1199,9 +1243,9 @@ $("loc-btn")?.addEventListener("click", () => {
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
       const loc = { lat: +pos.coords.latitude.toFixed(6), lng: +pos.coords.longitude.toFixed(6) };
-      const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, JSON.stringify(loc));
+      const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, JSON.stringify(loc), { conversationId: state.activeConv.id, type: "location" });
       sendOrQueue({
-        conversationId: state.activeConv.id, ciphertext, iv, type: "location", ephemeral_ttl: 0,
+        conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "location", ephemeral_ttl: 0,
         key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
       }, { preview: `📍 ${loc.lat}, ${loc.lng}`, pendingRender: true });
     },
@@ -1239,9 +1283,9 @@ $("poll-form")?.addEventListener("submit", async (e) => {
   const question = $("poll-question").value.trim();
   const options = [...$("poll-options").children].map((i) => i.value.trim()).filter(Boolean);
   if (!question || options.length < 2) return showToast(t("pollNeedsMore"), "error");
-  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, JSON.stringify({ kind: "poll", question, options }));
+  const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, JSON.stringify({ kind: "poll", question, options }), { conversationId: state.activeConv.id, type: "poll" });
   sendOrQueue({
-    conversationId: state.activeConv.id, ciphertext, iv, type: "poll", ephemeral_ttl: 0,
+    conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "poll", ephemeral_ttl: 0,
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
   }, { preview: `📊 ${question}`, pendingRender: true });
   closeModal("poll-modal");
@@ -1397,9 +1441,9 @@ async function uploadAndSendAttachment(buf, meta, label) {
     $("upload-progress").style.width = "95%";
 
     const fullMeta = { ...meta, attachmentId, fileIv };
-    const { ciphertext: msgCt, iv: msgIv } = await RasanCrypto.encrypt(state.activeKey, JSON.stringify(fullMeta));
+    const { ciphertext: msgCt, iv: msgIv, nonce: msgNonce } = await sealMessage(state.activeKey, JSON.stringify(fullMeta), { conversationId: state.activeConv.id, type: "file" });
     sendOrQueue({
-      conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv,
+      conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, nonce: msgNonce,
       type: "file", attachmentId,
       key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
     }, { preview: meta.kind === "voice" ? "🎤 مذكرة صوتية" : "📎 ملف", pendingRender: true });
