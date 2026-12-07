@@ -1,0 +1,19 @@
+Vendored third-party code
+=========================
+
+Source:  https://github.com/tibatechapp-ship-it/rasan-agentx
+Commit:  51b2021 (v0.8.0)
+Vendored into Rasan on: 2026-12-07
+
+Original copyright: Vixona Technologies (tibatechapp-ship-it)
+License of the original work: MIT
+
+The upstream repository at commit 51b2021 contains no LICENSE file. The Rasan
+project (same copyright holder, MIT) supplies the license text recorded here as
+agentx/LICENSE, so this vendored copy is distributed under the MIT terms of the
+original work.
+
+Every file in this directory other than LICENSE, NOTICE, VENDORED_SHA.txt,
+README.md and README.upstream.md is an unmodified copy of the upstream tree at
+that commit. Do not edit them in place: change them upstream and re-run
+`scripts/sync-agentx.sh <sha>`.

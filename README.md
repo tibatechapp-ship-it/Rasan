@@ -40,6 +40,9 @@
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |
 | إشعار طوارئ مطابق | قالب `emergency` متطابق بايت-بايت بين الخادم والجوال، مع اختبار رجعي يمنع الانجراف |
 
+
+> **المساعد الذكي AgentX:** قرار التكامل وحدود الخصوصية وخطة التنفيذ المرحلية موثقة في [docs/RASAN_AGENTX_INTEGRATION.md](docs/RASAN_AGENTX_INTEGRATION.md). هذه الوثيقة لا تعني أن الوكيل مفعّل إنتاجياً.
+
 ## الميزات
 
 - ✅ E2EE (ECDH P-256 + AES-GCM + TOFU identity + per-session forward secrecy + AAD anti-replay)

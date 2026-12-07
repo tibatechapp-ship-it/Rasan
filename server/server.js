@@ -29,6 +29,7 @@ const ephemeral = require("./ephemeral");
 const demo = require("./demo");
 // بنية MLS (أسبوع 3 من خارطة المنتَجة — روح RFC 9420): إبوكات + أغلفة إفيمرالية
 const mls = require("./mls");
+const { createAgentXRouter } = require("./agentx");
 
 const app = express();
 const server = http.createServer(app);
@@ -57,6 +58,10 @@ app.use("/api", interactions.createRouter({ authRequired, io }));
 app.use("/api", privacy.createRouter({ authRequired, io })); // P6: ttl + accept/decline
 app.use("/api", demo.createRouter({ signToken, io })); // P7: جلسة الزائر + حالة الصفحة
 app.use("/api", mls.createRouter({ authRequired, io })); // أسبوع 3: إبوكات MLS + الأغلفة الإفيمرالية
+// AgentX: consent-gated handoff. Disabled unless RASAN_AGENTX_ENABLED=true and
+// resolveAssistantScope is supplied; the /v1/assistant/respond service is not
+// implemented in vendored agentx/ yet, so this stays an inert seam.
+app.use("/api", createAgentXRouter({ authRequired, db }));
 
 const upload = multer({ dest: UPLOAD_DIR, limits: { fileSize: 30 * 1024 * 1024 } });
 
