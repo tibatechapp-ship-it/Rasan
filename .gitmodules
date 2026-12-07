@@ -1,0 +1,4 @@
+[submodule "rasan-agentx"]
+	path = rasan-agentx
+	url = https://github.com/tibatechapp-ship-it/rasan-agentx.git
+	branch = main

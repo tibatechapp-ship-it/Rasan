@@ -79,8 +79,25 @@ Rasan/
 ├── web/        Vanilla JS + Web Crypto + i18n + PWA (no build step)
 ├── mobile/     Flutter: بوابة مصادقة + إشعارات FCM + ثيم — 47 اختباراً خضراً
 ├── sila/       وحدة الاتصال الميداني (CRDT لوحة مشتركة + LoRa) — وُلدت من دمج wifi-chat
+├── rasan-agentx/  المساعد الذكي (submodule لمستودع خاص — Python بلا اعتماديات)
 └── data/       SQLite DB + uploads (gitignored)
 ```
+
+## المساعد الذكي — rasan-agentx (submodule)
+
+المساعد مستودع مستقل مثبَّت كـ **submodule**، فيبقى كوده وعقوده وتاريخه معزولاً عن منتج الدردشة:
+
+```bash
+# نسخة جديدة مع المساعد
+git clone --recurse-submodules https://github.com/tibatechapp-ship-it/Rasan.git
+
+# أو داخل نسخة موجودة
+git submodule update --init --recursive
+```
+
+- المستودع **خاص**: الاستنساخ الكامل يحتاج صلاحية على `tibatechapp-ship-it/rasan-agentx`.
+- CI الخاص برسن **لا** يجلب الـ submodule — يبقى أخضر بلا أسرار، واختبارات المساعد تُشغَّل في مستودعه.
+- بدون الوصول يعمل كل شيء آخر: الخادم والويب والجوال لا تعتمد على وجود المجلد.
 
 ## التشغيل
 
