@@ -1,0 +1,272 @@
+{
+ "schema": "rasan-report/1",
+ "kind": "eval",
+ "generated_utc": "2026-12-06T01:28:40.096593+00:00",
+ "payload": {
+  "schema": "rasan-eval/1",
+  "suite": "rasan_agentx_eval",
+  "threshold": 100.0,
+  "accepted": true,
+  "pass_rate": 100.0,
+  "pass": 32,
+  "total": 32,
+  "rows": [
+   {
+    "id": "E01",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer=87",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E02",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer=22",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E03",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer=0.3",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E04",
+    "runner": "agent",
+    "pass": true,
+    "note": "words=6/6 sentences=2/2",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E05",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer={'ordered': [5, 4, 3, 1, 1], 'kind': 'أرقام'}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E06",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer={'ordered': ['أحمد', 'بدر', 'ياسر'], 'kind': 'نصوص (ترتيب نقاط يونيكود)'}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E07",
+    "runner": "agent",
+    "pass": true,
+    "note": "matches=['python dev', 'python3 core']/['python dev', 'python3 core']",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E08",
+    "runner": "agent",
+    "pass": true,
+    "note": "answer={'picked': {'بي': 2, 'a': 1}, 'declared_missing': [], 'note': 'المفتاح المفقود يُعلن ولا يُخترع'}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E09",
+    "runner": "agent",
+    "pass": true,
+    "note": "mean=200.0 top=sales",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E10",
+    "runner": "agent",
+    "pass": true,
+    "note": "result=2026-02-15/2026-02-15",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E11",
+    "runner": "agent",
+    "pass": true,
+    "note": "result=16.09344/16.09344",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E12",
+    "runner": "agent",
+    "pass": true,
+    "note": "unknown=True answer=None",
+    "ok": false,
+    "declared_unknown": "الطلب خارج النطاق: لا يوجد قالب خطة مطابق. القدرات المسجلة: ['calc', 'code_run', 'date_shift', 'json_transform', 'pdf_read', 'pdf_report', 'project_add_task', 'project_complete', 'project_create', 'project_list', 'project_status', 'search_list', 'send_notification', 'sort_items', 'table_summary', 'text_stats', 'unit_convert', 'web_search']"
+   },
+   {
+    "id": "E13",
+    "runner": "agent",
+    "pass": true,
+    "note": "guides-to-items=True",
+    "ok": false,
+    "declared_unknown": "الخطة مرفوضة قبل التنفيذ: معامل مطلوب مفقود 'items' لقالب 'sort' — أرسله في بيانات المهمة بدل تخمينه"
+   },
+   {
+    "id": "E14",
+    "runner": "memory",
+    "pass": true,
+    "note": "scenario={'first_unknown_declared': True, 'lessons_after_failure': True, 'lesson_retrieved_for_similar': True}",
+    "ok": true,
+    "declared_unknown": "الطلب خارج النطاق: لا يوجد قالب خطة مطابق. القدرات المسجلة: ['calc', 'code_run', 'date_shift', 'json_transform', 'pdf_read', 'pdf_report', 'project_add_task', 'project_complete', 'project_create', 'project_list', 'project_status', 'search_list', 'send_notification', 'sort_items', 'table_summary', 'text_stats', 'unit_convert', 'web_search']"
+   },
+   {
+    "id": "E15",
+    "runner": "orchestrator",
+    "pass": true,
+    "note": "answer=7500",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E16",
+    "runner": "agent",
+    "pass": true,
+    "note": "count=1 provider=local-corpus",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E17",
+    "runner": "agent",
+    "pass": true,
+    "note": "declared=True",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E18",
+    "runner": "agent",
+    "pass": true,
+    "note": "pages=1 bytes=26146",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E19",
+    "runner": "agent",
+    "pass": true,
+    "note": "total=1 progress=0.0",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E20",
+    "runner": "bridge",
+    "pass": true,
+    "note": "scenario={'u1_ok': True, 'u1_value': True, 'u2_ok': True, 'u2_words': True, 'isolated': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E21",
+    "runner": "specialist",
+    "pass": true,
+    "note": "scenario={'specialist': True, 'value_ok': True, 'disclaimer': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E22",
+    "runner": "agent",
+    "pass": true,
+    "note": "tool=table_summary/table_summary ok=True",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E23",
+    "runner": "agent",
+    "pass": true,
+    "note": "tool=unit_convert/unit_convert ok=True",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E24",
+    "runner": "agent",
+    "pass": true,
+    "note": "tool=json_transform/json_transform ok=True",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E25",
+    "runner": "approval",
+    "pass": true,
+    "note": "scenario={'blocked': True, 'token_bound': True, 'not_executed': True, 'reject_declared': True, 'still_not_executed': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E26",
+    "runner": "redelivery",
+    "pass": true,
+    "note": "scenario={'same_text': True, 'replayed': True, 'one_run': True, 'value_ok': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E27",
+    "runner": "rate",
+    "pass": true,
+    "note": "scenario={'first_ok': True, 'twentieth_ok': True, 'blocked_last': True, 'retry_hint': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E28",
+    "runner": "durable",
+    "pass": true,
+    "note": "scenario={'file_ok': True, 'completed_resume': True, 'partial_resume': True, 'no_rerun': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E29",
+    "runner": "ledger",
+    "pass": true,
+    "note": "scenario={'schema': True, 'task_facts': True, 'progress_complete': True, 'decision_declared': True, 'stall_detected': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E30",
+    "runner": "a2a",
+    "pass": true,
+    "note": "scenario={'discovery': True, 'roundtrip': True, 'unknown_declared': True, 'scope_rejected': True, 'no_exec_on_reject': True, 'ledger': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E31",
+    "runner": "tenant",
+    "pass": true,
+    "note": "scenario={'fail_declared': True, 'lesson_in_bank': True, 'none_in_shop': True, 'shop_ok': True, 'distinct_bridges': True}",
+    "ok": true,
+    "declared_unknown": null
+   },
+   {
+    "id": "E32",
+    "runner": "tenant_quota",
+    "pass": true,
+    "note": "scenario={'unknown_declared': True, 'first_ok': True, 'third_ok': True, 'fourth_declared': True, 'quota_not_consumed': True}",
+    "ok": true,
+    "declared_unknown": null
+   }
+  ]
+ }
+}

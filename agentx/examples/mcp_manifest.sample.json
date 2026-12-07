@@ -1,0 +1,36 @@
+{
+  "schema": "rasan-mcp-manifest/1",
+  "server": "office-tools",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "طقس مدينة معينة لعدد أيام",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {"type": "string", "maxLength": 60,
+                   "description": "اسم المدينة"},
+          "days": {"type": "integer", "minimum": 1, "maximum": 7,
+                   "description": "عدد الأيام"}
+        },
+        "required": ["city"]
+      }
+    },
+    {
+      "name": "currency_convert",
+      "description": "تحويل مبلغ بين عملتين",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "amount": {"type": "number", "minimum": 0,
+                     "description": "المبلغ"},
+          "from_ccy": {"type": "string", "maxLength": 3,
+                       "description": "رمز العملة المصدر"},
+          "to_ccy": {"type": "string", "maxLength": 3,
+                     "description": "رمز العملة الهدف"}
+        },
+        "required": ["amount", "from_ccy", "to_ccy"]
+      }
+    }
+  ]
+}
