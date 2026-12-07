@@ -175,4 +175,11 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
     expect(dbSrc).toMatch(/ADD COLUMN nonce TEXT/);
     expect(dbSrc).toContain('idx_msg_nonce');
   });
+
+  it('العميل: إقرار message:ack يزيل عنصر الطابور (منع حلقة إرسال duplicate)', () => {
+    // duplicate لا يبثّ `message` — بدون تنظيف هنا يعود العنصر لكل flush
+    expect(appSrc).toMatch(/state\.socket\.on\("message:ack", \(\{ clientId, duplicate \}\)/);
+    expect(appSrc).toMatch(/message:ack[\s\S]{0,600}box\.splice\(idx, 1\); saveOutbox\(\)/);
+    expect(appSrc).toMatch(/if \(duplicate\) \{/);
+  });
 });

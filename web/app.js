@@ -371,7 +371,20 @@ async function connectSocket() {
   bindCallEvents();
   bindGroupCallEvents(); // أحداث المكالمات الجماعية (mesh — server/groupcalls.js)
   // إقرار الخادم: الرسالة حُفظت — مؤشر ✓
-  state.socket.on("message:ack", ({ clientId }) => setMsgStatus(clientId, "sent"));
+  state.socket.on("message:ack", ({ clientId, duplicate }) => {
+    setMsgStatus(clientId, "sent");
+    // إزالة من الطابور عند الإقرار. في حالة duplicate لا يبثّ الخادم حدث
+    // `message` (الصف موجود أصلاً)، فلو انتظرنا `message` لبقي العنصر في
+    // الطابور وأُعيد إرساله بلا نهاية عند كل flush.
+    const box = state.outbox || [];
+    const idx = box.findIndex(o => o.clientId === clientId);
+    if (idx >= 0) { box.splice(idx, 1); saveOutbox(); }
+    if (duplicate) {
+      // النسخة المتفائلة تبقى معروضة (هي الرسالة نفسها) — وسمها «أُرسلت».
+      const el = document.querySelector(`[data-cid="${clientId}"]`);
+      if (el) el.dataset.status = "sent";
+    }
+  });
   state.socket.on("message", async (msg) => {
     // استبدال النسخة المتفائلة للرسائل المُرسلة من هذا الجهاز (بلا تكرار)
     if (msg.clientId && msg.senderId === state.user.id) {
