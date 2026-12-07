@@ -205,6 +205,22 @@ try {
 } catch (e) {
   if (!String(e.message).includes("duplicate column name")) throw e;
 }
+// nonce (إصلاح مراجعة E2EE — AAD فعلي): معرّف عشوائي 128-bit (hex) لكل رسالة
+// يضعه العميل، يُربط كـAAD في AES-GCM فيمنع إعادة استخدام الشيفرة في سياق
+// آخر. الخادم يخزّنه ويعيده فقط — ليس سراً ولا يُستخدم في أي اشتقاق مفاتيح.
+try {
+  db.exec("ALTER TABLE messages ADD COLUMN nonce TEXT");
+} catch (e) {
+  if (!String(e.message).includes("duplicate column name")) throw e;
+}
+// تفرد الـnonce لكل (محادثة، مرسل): إعادة إرسال نفس nonce لنفس المرسل لا
+// تُنشئ صفاً ثانياً — يمنع إعادة بث الرسالة نفسها (replay) على مستوى التخزين.
+// جزئي (WHERE nonce IS NOT NULL) كي تبقى صفوف ما قبل الترحيل مقبولة.
+try {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_nonce ON messages(conversation_id, sender_id, nonce) WHERE nonce IS NOT NULL");
+} catch (e) {
+  console.error("nonce index:", e.message);
+}
 // ttl_seconds (P6 — نمط Signal «Disappearing Messages» الافتراضي): مؤقت متلاشية
 // على مستوى المحادثة كله — الرسائل الجديدة ترثه إن لم تحدد المرسل مدة أطول.
 // 0 = معطّل (الافتراضي؛ المحادثات القائمة تبقى كما هي بلا سلوك مفاجئ).

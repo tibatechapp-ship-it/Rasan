@@ -221,7 +221,8 @@ describe('الردود (Replies) — مرجع معرّف فقط، النص ال�
     expect(src).toMatch(/!target \|\| target\.conversation_id !== conversationId \|\| target\.deleted/);
     expect(src).toMatch(/reason: "reply_invalid"/);
     // يُخزَّن في INSERT ويُبث ويُجلب
-    expect(src).toMatch(/attachment_id, reply_to_id\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
+    // AAD: nonce رُكن إضافي في INSERT نفسه (قيد فريد على المحادثة+المرسل+nonce)
+    expect(src).toMatch(/attachment_id, reply_to_id, nonce\) VALUES \(\?,\s*\?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
     expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo \}/);
     expect(src).toMatch(/m\.reply_to_id AS replyTo/);
   });

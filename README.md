@@ -35,7 +35,7 @@
 |---|---|
 | **478 اختباراً زمنياً أخضر** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** + الجوال `flutter test` = **47/47** + E2E Playwright = **3/3** رحلة زائر كاملة |
 | CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
-| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + forward secrecy + AAD anti-replay — موثق في [SECURITY.md](SECURITY.md) بنموذج تهديد كامل |
+| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (conversationId + senderId + type + nonce عشوائي، وقيد UNIQUE في القاعدة يمنع إعادة البث) — موثق في [SECURITY.md](SECURITY.md). **بصراحة:** لا forward secrecy لكل رسالة (مفاتيح ثابتة-ثابتة؛ Double Ratchet على خارطة MLS) |
 | قائمة فحص ميداني | [docs/FIELD_CHECKLIST.md](docs/FIELD_CHECKLIST.md) — **25 بنداً على أجهزة حقيقية** (8 أقسام، كل بند مُرسّخ لاختباره الآلي) بحرس CI يمنع الانزياح والنتائج المصطنعة — النتائج تُسجل في CHANGELOG عند التنفيذ |
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |
 | إشعار طوارئ مطابق | قالب `emergency` متطابق بايت-بايت بين الخادم والجوال، مع اختبار رجعي يمنع الانجراف |
@@ -45,7 +45,7 @@
 
 ## الميزات
 
-- ✅ E2EE (ECDH P-256 + AES-GCM + TOFU identity + per-session forward secrecy + AAD anti-replay)
+- ✅ E2EE (ECDH P-256 + AES-GCM + TOFU identity + AAD anti-replay حقيقي لكل رسالة عبر nonce مربوط بمحادثة/مرسل/نوع + كاشف تكرار في العميل والخادم)
 - ✅ تحقق من الهوية (TOFU + أرقام أمان + QR) — vendored qrcode-generator (MIT, ~20KB)
 - ✅ بدون رقم هاتف (اسم مستخدم)
 - ✅ قنوات بث (50K) + مجموعات (50K)
