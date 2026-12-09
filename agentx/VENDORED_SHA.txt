@@ -1,4 +1,4 @@
-51b2021 (v0.8.0)
+38ef06e (fix/sandbox-adversary-bwrap)
 source: https://github.com/tibatechapp-ship-it/rasan-agentx
-date: 2026-12-07
-tree_sha256: b232e7e1dd6725c58f98535856038ce677d8d558181023c2aa95cedff8177089
+date: 2026-12-09
+tree_sha256: ceaa202fea2e59cbd39ae3d72d73431886fec887cb6c6819dbdb5d5a46166b95

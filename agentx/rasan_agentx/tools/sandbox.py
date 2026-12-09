@@ -208,10 +208,13 @@ def _code_run(code: str, timeout_s: int = 5,
         cmd = [sys.executable, "-I", rp]
         if bwrap:
             # عزل الحاوية المعلن: بلا شبكة ولا PID ولا mount جديد —
-            # الجذر للقراءة فقط، و/tmp وcwd مؤقتان يختفيان مع المجلد
+            # الجذر للقراءة فقط، ومجلد العمل المؤقت (td) يُركّب على نفسه
+            # قابلاً للكتابة. لا نستخدم --tmpfs /tmp لأن td قابع داخل
+            # /tmp؛ تركيب tmpfs فوقه يمحو المسار فيفشل --chdir (issue #1).
             cmd = [bwrap, "--unshare-all", "--die-with-parent",
                    "--ro-bind", "/", "/", "--proc", "/proc",
-                   "--dev", "/dev", "--tmpfs", "/tmp",
+                   "--dev", "/dev",
+                   "--bind", td, td,
                    "--chdir", td] + cmd
         try:
             proc = subprocess.run(
