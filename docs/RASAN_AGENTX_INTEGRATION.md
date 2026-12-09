@@ -77,6 +77,23 @@ These paths are design names only; no public endpoint is claimed to exist yet.
 - E2E tests prove encrypted ordinary conversations are not silently exposed to AgentX.
 - Security review approves the service boundary and OS-level isolation before enabling tools that execute code or perform external side effects.
 
+## Known limitation (Stage B)
+
+The consent flow, the consent JWT, the audit log, and the API contract are
+complete and tested. However, the Python `agentx/` service (v0.8.0) does not
+implement an HTTP server — it is a library plus a REPL, with no
+`POST /v1/assistant/respond` handler.
+
+Impact:
+
+- `RASAN_AGENTX_ENABLED` unset/false (the default) → `503 assistant_disabled`.
+- Enabled without Stage C → `502 assistant_upstream_unavailable` (the adapter
+  proxies to `AGENTX_SERVICE_URL`, which has nothing to answer).
+
+Next: **Stage C** — implement `POST /v1/assistant/respond` as an HTTP server
+inside `agentx/` and connect a real model provider. This PR delivers the
+security layer, not the model server.
+
 ## Current status
 
 This document records the integration decision and required architecture. AgentX

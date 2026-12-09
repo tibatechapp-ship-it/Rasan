@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import express from 'express';
 import agentx from '../server/agentx.js';
 
-const { createAgentXRouter, mintConsentToken } = agentx;
+const { createAgentXRouter, mintConsentToken, CONSENT_TTL_MS } = agentx;
 
 const SECRET = 'unit-test-consent-secret-value';
 
@@ -199,8 +199,18 @@ describe('RASAN AgentX consent token', () => {
     const minted = await postTo(ok.app, '/assistant/consent', { conversationId: 7 });
     expect(minted.status).toBe(200);
     expect(typeof minted.body.consentToken).toBe('string');
-    expect(minted.body.expiresInMs).toBeGreaterThan(0);
+    expect(minted.body.expiresInMs).toBe(CONSENT_TTL_MS);
+    expect(minted.body.expiresInMs).toBe(300000);
     expect(minted.headers['cache-control']).toMatch(/no-store/);
+
+    // الصلاحية الفعلية داخل التوكن = 5 دقائق، ومربوط بالمستخدم والمحادثة.
+    const [, payload] = minted.body.consentToken.split('.');
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    expect(claims.exp - claims.iat).toBe(300);
+    expect(String(claims.sub)).toBe('42');
+    expect(String(claims.cid)).toBe('7');
+    expect(claims.scope).toBe('assistant:respond');
+    expect(claims.typ).toBe('consent');
 
     const outsider = makeApp({ membership: null });
     const denied = await postTo(outsider.app, '/assistant/consent', { conversationId: 7 });
