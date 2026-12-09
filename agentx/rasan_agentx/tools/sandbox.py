@@ -241,7 +241,7 @@ def _code_run(code: str, timeout_s: int = 5,
     stdout: str = payload.get("stdout", "")
     isolation = "عملية فرعية -I + مجلد مؤقت + stdin مقفول"
     if adv:
-        isolation += (" + حاوية bwrap: unshare-all" if bwrap
+        isolation += (" + العزل عبر حاوية bwrap: unshare-all" if bwrap
                       else " — bubblewrap غير مثبت على هذا الجهاز: العزل "
                            "process-level معلن، وعزل الحاوية الكامل يتطلب "
                            "تثبيته أو نشراً بحاوية خارجية")
