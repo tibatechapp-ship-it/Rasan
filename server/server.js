@@ -5,7 +5,7 @@ const fs = require("fs");
 const multer = require("multer");
 const { Server } = require("socket.io");
 const { db, DATA_DIR, UPLOAD_DIR } = require("./db");
-const { router: authRouter, verifyToken, authRequired, signToken } = require("./auth");
+const { router: authRouter, verifyToken, authRequired, signToken, JWT_SECRET } = require("./auth");
 const security = require("./security");
 const push = require("./push");
 const notifications = require("./notifications");
@@ -58,10 +58,19 @@ app.use("/api", interactions.createRouter({ authRequired, io }));
 app.use("/api", privacy.createRouter({ authRequired, io })); // P6: ttl + accept/decline
 app.use("/api", demo.createRouter({ signToken, io })); // P7: جلسة الزائر + حالة الصفحة
 app.use("/api", mls.createRouter({ authRequired, io })); // أسبوع 3: إبوكات MLS + الأغلفة الإفيمرالية
-// AgentX: consent-gated handoff. Disabled unless RASAN_AGENTX_ENABLED=true and
-// resolveAssistantScope is supplied; the /v1/assistant/respond service is not
-// implemented in vendored agentx/ yet, so this stays an inert seam.
-app.use("/api", createAgentXRouter({ authRequired, db }));
+// AgentX: consent-gated handoff. Disabled unless RASAN_AGENTX_ENABLED=true.
+// Stage B: per-message consent token (minted by /api/assistant/consent, consumed
+// by /api/assistant/respond). Scope is server-owned: read from conversation_ai
+// only — a client-supplied tenant/business is never accepted as authority.
+// No row / enabled!=1 ⇒ resolveAssistantScope returns null ⇒ 403 (fail-closed).
+function resolveAssistantScope({ db, conversation }) {
+  const row = db.prepare(
+    "SELECT tenant_id, business_id, assistant_id, enabled FROM conversation_ai WHERE conversation_id = ?"
+  ).get(conversation.id);
+  if (!row || Number(row.enabled) !== 1) return null;
+  return { tenantId: row.tenant_id, businessId: row.business_id, assistantId: row.assistant_id };
+}
+app.use("/api", createAgentXRouter({ authRequired, db, jwtSecret: JWT_SECRET, resolveAssistantScope }));
 
 const upload = multer({ dest: UPLOAD_DIR, limits: { fileSize: 30 * 1024 * 1024 } });
 

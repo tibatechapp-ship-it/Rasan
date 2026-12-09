@@ -357,3 +357,12 @@ header h2{font-size:1.0625rem;color:var(--text);font-weight:600}
 .btn-danger:hover{filter:brightness(1.1)}
 .export-status{color:var(--text-soft);font-size:0.8125rem;min-height:1.2em;margin:6px 0 0}
 #export-modal input{width:100%;margin:6px 0;padding:9px 12px;border:1px solid var(--surface-3);border-radius:8px;background:var(--surface-2);color:var(--text)}
+
+/* Stage B — «اسأل AI»: موافقة لكل رسالة قبل إرسال نصها لمساعد AI */
+.ask-ai-consent{font-size:0.8125rem;line-height:1.6;color:var(--muted);margin:0 0 14px}
+.ask-ai-field{margin-bottom:12px}
+.ask-ai-field label{display:block;text-align:inherit;font-size:0.75rem;color:var(--muted);margin-bottom:6px}
+.ask-ai-preview,.ask-ai-reply{padding:12px;border-radius:10px;border:1px solid var(--surface-3);background:var(--surface-2);font-size:0.875rem;line-height:1.6;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.ask-ai-reply{border-color:var(--accent)}
+.ask-ai-remember{display:flex!important;align-items:center;gap:8px;font-size:0.75rem;color:var(--muted);margin:4px 0 8px;cursor:pointer}
+.ask-ai-remember input{width:auto;margin:0}

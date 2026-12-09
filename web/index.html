@@ -205,6 +205,27 @@
   </div>
 </section>
 
+<!-- Stage B — موافقة لكل رسالة قبل إرسال نصها إلى مساعد AI -->
+<section id="ask-ai-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ask-ai-title">
+  <div class="modal-card">
+    <h3 id="ask-ai-title">🤖 مساعد ذكي</h3>
+    <p id="ask-ai-consent" class="ask-ai-consent"></p>
+    <div class="ask-ai-field">
+      <label id="ask-ai-preview-label" for="ask-ai-preview">سيُرسَل الآن</label>
+      <div id="ask-ai-preview" class="ask-ai-preview" dir="auto"></div>
+    </div>
+    <div id="ask-ai-reply-wrap" class="ask-ai-field hidden">
+      <label id="ask-ai-reply-label" for="ask-ai-reply">ردّ المساعد</label>
+      <div id="ask-ai-reply" class="ask-ai-reply" dir="auto"></div>
+    </div>
+    <label class="ask-ai-remember"><input type="checkbox" id="ask-ai-remember" /> <span id="ask-ai-remember-label">لا تسألني مرة أخرى</span></label>
+    <div class="modal-actions">
+      <button type="button" id="ask-ai-send" class="btn-primary">إرسال</button>
+      <button type="button" id="ask-ai-cancel" class="btn-secondary">إغلاق</button>
+    </div>
+  </div>
+</section>
+
 <!-- Stories modal -->
 <section id="stories" class="modal hidden">
   <div class="modal-card">

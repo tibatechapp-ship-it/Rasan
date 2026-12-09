@@ -21,7 +21,7 @@ The current PR now adds `server/agentx.js` and mounts it at `POST /api/assistant
 - The route uses Rasan's existing `authRequired` middleware and verifies that the authenticated user belongs to the referenced conversation.
 - The client must send `consent: true` and the selected plaintext in `text`; the server does not query message rows, read ciphertext, decrypt, or persist the prompt/response.
 - The service call is private-configured through `AGENTX_SERVICE_URL` and `AGENTX_SERVICE_TOKEN` (minimum 32 characters). The feature remains disabled unless `RASAN_AGENTX_ENABLED=true`.
-- The upstream contract is `POST /v1/assistant/respond`; the adapter requires a server-side `resolveAssistantScope` callback to supply tenant, business, and assistant IDs. That resolver is intentionally not wired yet because Rasan has no business/assistant profile schema. Therefore the mounted route fails closed with `assistant_scope_unconfigured` even if its feature flag is mistakenly enabled. Once configured, it sends the resolved scope, authenticated actor ID, conversation reference, locale, request ID, and explicitly submitted text. It enforces an 8,000-character text limit and a 15-second timeout.
+- The upstream contract is `POST /v1/assistant/respond`; the adapter requires a server-side `resolveAssistantScope` callback to supply tenant, business, and assistant IDs. As of Stage B it is wired in `server/server.js` and reads the `conversation_ai` table (`enabled != 1` or no row ⇒ fail-closed 403 `assistant_not_enabled_for_business`). The scope is never taken from client input. The adapter sends the resolved scope, authenticated actor ID, conversation reference, locale, request ID, and explicitly submitted text. It enforces an 8,000-character text limit, a 15-second timeout, and the per-message consent token gate described below.
 - The adapter returns only a bounded `reply` field and does not expose upstream error bodies.
 
 This is an integration seam, not a running AgentX service. There is no Python endpoint in Rasan yet, no assistant/business profile table or resolver, no durable cross-process memory, no business-owner permission model, no tool execution route, and no client UI. Do not set the feature flag in production until those pieces and the security review are complete.
@@ -80,10 +80,34 @@ These paths are design names only; no public endpoint is claimed to exist yet.
 ## Current status
 
 This document records the integration decision and required architecture. AgentX
-source is vendored under `agentx/` (Stage A, partial), but it does **not** claim
-that an HTTP service or UI exists, or that the assistant is enabled in
-production: `POST /v1/assistant/respond` has no implementation yet in
-`agentx/`, and `server/agentx.js` stays disabled by default
-(`RASAN_AGENTX_ENABLED` unset ⇒ 503 `assistant_disabled`), with
-`resolveAssistantScope` not wired in `server/server.js` ⇒ 503
-`assistant_scope_unconfigured`.
+source is vendored under `agentx/` (Stage A, partial). Stage B ships the
+consent-gated handoff seam and the client UI, but it does **not** claim that an
+upstream HTTP service exists or that the assistant is enabled in production:
+
+- `POST /v1/assistant/respond` still has no implementation in `agentx/`, so
+  `/api/assistant/respond` proxies to `AGENTX_SERVICE_URL` and its reply is
+  mocked in the test suite. There is no real model call end-to-end yet.
+- `RASAN_AGENTX_ENABLED` stays off by default (unset ⇒ 503 `assistant_disabled`).
+- `server/server.js` now wires `jwtSecret` and a fail-closed
+  `resolveAssistantScope` that reads `conversation_ai` only; there is still no
+  owner-facing UI to populate that table, so the feature is inert until an
+  operator seeds a row (`enabled = 1`).
+- Stage B privacy contract, enforced in `server/agentx.js`:
+  - **Consent per message**: the client decrypts locally, shows an explicit
+    disclosure, then `POST /api/assistant/consent` mints a 5-minute HS256 token
+    bound to `(user, conversation)`. `POST /api/assistant/respond` rejects a
+    missing/expired/invalid/mismatched token with 403 and never falls back to a
+    boolean flag.
+  - **No server-side decryption**: the route reads membership only
+    (`conversations JOIN conversation_members`) and never touches
+    `messages`/`ciphertext`.
+  - **No prompt or reply persistence**: `ai_audit` stores who/where/event/status
+    only (`consent_granted`, `consent_rejected`, `request_sent`,
+    `response_received`, `error`) — never the text.
+  - **Client UI**: a "🤖 اسأل AI" action appears in DM message menus; the modal
+    previews the exact plaintext that will be sent and offers an opt-out
+    "don't ask again" toggle stored locally.
+- Tests: `tests/agentx.test.js` covers the consent matrix (missing, legacy
+  boolean, expired, wrong conversation, wrong user, wrong secret, disabled
+  secret), membership/scope fail-closed paths, text/response size limits,
+  timeout, and a content-free audit assertion (22 tests).

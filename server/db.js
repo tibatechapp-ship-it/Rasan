@@ -165,6 +165,28 @@ CREATE TABLE IF NOT EXISTS mls_wraps (
   PRIMARY KEY (conversation_id, epoch, for_user)
 );
 CREATE INDEX IF NOT EXISTS idx_mls_wraps_user ON mls_wraps(for_user);
+-- Stage B: تحكّم تفعيل المساعد الآلي لكل محادثة (يقرأه resolveAssistantScope).
+-- لا صف = غير مفعّل (fail-closed). الحقول تجاريّة فقط، لا نص ولا شيفرة.
+CREATE TABLE IF NOT EXISTS conversation_ai (
+  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL,
+  business_id TEXT NOT NULL,
+  assistant_id TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+-- Stage B: سجل تدقيق بلا محتوى — مَن طلب، أي محادثة، أي طلب، الحدث، الحالة.
+-- لا يُخزَّن النص المُرسل ولا الرد إطلاقاً (الخصوصية أولاً).
+CREATE TABLE IF NOT EXISTS ai_audit (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  conversation_id INTEGER NOT NULL,
+  request_id TEXT,
+  event TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_audit_user ON ai_audit(user_id, created_at);
 `);
 
 // تنظيف تلقائي لتفاعلات الرسائل وأصوات الاستطلاعات عند حذفها — يعمل على كل

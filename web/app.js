@@ -1133,6 +1133,15 @@ function showMsgMenu(m, msgEl) {
     star.textContent = isStarred(m.id) ? "☆ " + t("unstar") : "⭐ " + t("star");
     star.onclick = () => { closeMsgMenu(); toggleStar(m); showToast(isStarred(m.id) ? "⭐ " + t("starredToast") : t("unstarredToast"), "info"); };
     items.push(star);
+    // Stage B: «اسأل AI» — للخاص فقط، وبموافقة صريحة لكل رسالة قبل إرسال نصها.
+    if (state.activeConv?.type === "dm") {
+      const ai = document.createElement("button");
+      ai.type = "button";
+      ai.className = "msg-menu-item";
+      ai.textContent = "🤖 " + t("askAi");
+      ai.onclick = () => { closeMsgMenu(); askAiFor(m); };
+      items.push(ai);
+    }
   }
 
   // رسائلي: تعديل + حذف (عبر socket كما كان). رسالة غيري ومُتاح لي الإشراف:
@@ -1183,6 +1192,60 @@ function showMsgMenu(m, msgEl) {
 }
 
 function closeMsgMenu() { document.querySelectorAll("[data-msg-menu]").forEach(e => e.remove()); }
+
+// ===== Stage B: موافقة لكل رسالة قبل إرسال نصها إلى مساعد AI =====
+// الخصوصية: النص مفكوك محلياً فقط. لا يُرسَل شيء قبل تأكيد المستخدم، والخادم
+// يصدر رمز موافقة قصير العمر (5 دقائق) مرتبطاً بهذه المحادثة وحدها.
+let _askAiMsg = null;
+const AI_CONSENT_REMEMBER = "rasan_ai_consent_remember";
+
+function askAiFor(m) {
+  _askAiMsg = m;
+  if (localStorage.getItem(AI_CONSENT_REMEMBER) === "1") { submitAskAi(); return; }
+  $("ask-ai-consent").textContent = t("askAiConsent");
+  $("ask-ai-preview-label").textContent = t("askAiPreview");
+  $("ask-ai-preview").textContent = m.text || "";
+  $("ask-ai-remember-label").textContent = t("askAiDontAsk");
+  $("ask-ai-reply-label").textContent = t("askAiReplyLabel");
+  $("ask-ai-send").textContent = t("askAiSend");
+  $("ask-ai-cancel").textContent = t("cancel");
+  $("ask-ai-remember").checked = false;
+  $("ask-ai-reply-wrap").classList.add("hidden");
+  $("ask-ai-reply").textContent = "";
+  $("ask-ai-send").disabled = false;
+  openModal("ask-ai-modal");
+}
+
+async function submitAskAi() {
+  const m = _askAiMsg;
+  if (!m || !state.activeConv) return;
+  const convId = state.activeConv.id;
+  const sendBtn = $("ask-ai-send");
+  if (sendBtn) sendBtn.disabled = true;
+  try {
+    const consent = await api("/api/assistant/consent", {
+      method: "POST", body: JSON.stringify({ conversationId: convId }),
+    });
+    const resp = await api("/api/assistant/respond", {
+      method: "POST",
+      body: JSON.stringify({ conversationId: convId, text: m.text || "", consentToken: consent.consentToken }),
+    });
+    if ($("ask-ai-remember").checked) localStorage.setItem(AI_CONSENT_REMEMBER, "1");
+    $("ask-ai-reply").textContent = resp.reply || "";
+    $("ask-ai-reply-wrap").classList.remove("hidden");
+    openModal("ask-ai-modal");
+  } catch (err) {
+    const code = String(err.message || "");
+    const disabled = code === "assistant_disabled" || code === "assistant_not_enabled" || code === "assistant_not_enabled_for_business";
+    const expired = code.startsWith("assistant_consent_") || code === "assistant_timeout";
+    showToast(disabled ? t("askAiDisabled") : (expired ? t("askAiError") : translateErr(code)), "error");
+  } finally {
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+$("ask-ai-send")?.addEventListener("click", () => submitAskAi());
+$("ask-ai-cancel")?.addEventListener("click", () => { _askAiMsg = null; closeModal("ask-ai-modal"); });
 
 async function editMessage(m) {
   const current = document.querySelector(`[data-mid="${m.id}"] .text`)?.textContent || "";

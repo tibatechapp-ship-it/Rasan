@@ -2,12 +2,26 @@ import { describe, it, expect } from 'vitest';
 import express from 'express';
 import agentx from '../server/agentx.js';
 
-const { createAgentXRouter } = agentx;
+const { createAgentXRouter, mintConsentToken } = agentx;
 
-function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, membershipError = false, enabled = true, serviceUrl = 'http://agentx.internal:8000', resolveAssistantScope = async () => ({ tenantId: 'tenant-1', businessId: 'business-1', assistantId: 'assistant-1' }) } = {}) {
+const SECRET = 'unit-test-consent-secret-value';
+
+function makeApp({
+  fetchImpl,
+  membership = { id: 7, type: 'dm' },
+  membershipError = false,
+  enabled = true,
+  serviceUrl = 'http://agentx.internal:8000',
+  resolveAssistantScope = async () => ({ tenantId: 'tenant-1', businessId: 'business-1', assistantId: 'assistant-1' }),
+  jwtSecret = SECRET,
+} = {}) {
   const calls = [];
+  const audits = [];
   const db = {
     prepare(sql) {
+      if (/INSERT INTO ai_audit/.test(sql)) {
+        return { run: (...args) => { audits.push(args); return { changes: 1 }; } };
+      }
       expect(sql).toMatch(/conversation_members/);
       expect(sql).not.toMatch(/messages|ciphertext/i);
       return { get: (...args) => {
@@ -29,12 +43,13 @@ function makeApp({ fetchImpl, membership = { id: 7, type: 'dm' }, membershipErro
     serviceUrl,
     resolveAssistantScope,
     serviceToken: 'x'.repeat(40),
-    fetchImpl: fetchImpl || (async () => ({ ok: true, json: async () => ({ reply: 'أهلاً' }) })),
+    jwtSecret,
+    fetchImpl: fetchImpl || (async () => ({ ok: true, text: async () => JSON.stringify({ reply: 'أهلاً' }) })),
   }));
-  return { app, calls };
+  return { app, calls, audits };
 }
 
-async function post(app, body) {
+async function postTo(app, path, body) {
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
     server.once('listening', resolve);
@@ -42,7 +57,7 @@ async function post(app, body) {
   });
   try {
     const address = server.address();
-    const response = await fetch(`http://127.0.0.1:${address.port}/assistant/respond`, {
+    const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -57,20 +72,39 @@ async function post(app, body) {
   }
 }
 
+const post = (app, body) => postTo(app, '/assistant/respond', body);
+
+// الحصول على رمز موافقة حقيقي عبر بوّابة consent (وليس تزويراً) للمسارات الإيجابية.
+async function consentFor(app, conversationId = 7) {
+  const result = await postTo(app, '/assistant/consent', { conversationId });
+  expect(result.status).toBe(200);
+  return result.body.consentToken;
+}
+
 describe('RASAN AgentX privacy handoff', () => {
-  it('requires per-request explicit consent before calling AgentX', async () => {
+  it('requires per-request consent (no token) before calling AgentX', async () => {
     let called = false;
     const { app } = makeApp({ fetchImpl: async () => { called = true; } });
     const result = await post(app, { conversationId: 7, text: 'hello' });
-    expect(result.status).toBe(400);
-    expect(result.body.error).toBe('explicit_consent_required');
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_missing');
+    expect(called).toBe(false);
+  });
+
+  it('ignores a legacy boolean consent flag without a token', async () => {
+    let called = false;
+    const { app } = makeApp({ fetchImpl: async () => { called = true; } });
+    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_missing');
     expect(called).toBe(false);
   });
 
   it('rejects conversations the authenticated user does not belong to', async () => {
     let called = false;
     const { app } = makeApp({ membership: null, fetchImpl: async () => { called = true; } });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(404);
     expect(called).toBe(false);
   });
@@ -83,7 +117,8 @@ describe('RASAN AgentX privacy handoff', () => {
         return { ok: true, text: async () => JSON.stringify({ reply: 'تم' }) };
       },
     });
-    const result = await post(app, { conversationId: 7, text: 'نص وافق المستخدم على إرساله', consent: true, tenant_id: 'attacker', userId: 999 });
+    const token = await consentFor(app);
+    const result = await post(app, { conversationId: 7, text: 'نص وافق المستخدم على إرساله', consentToken: token, tenant_id: 'attacker', userId: 999 });
     expect(result.status).toBe(200);
     expect(result.body.reply).toBe('تم');
     expect(request.url).toBe('http://agentx.internal:8000/v1/assistant/respond');
@@ -102,7 +137,8 @@ describe('RASAN AgentX privacy handoff', () => {
 
   it('does not expose upstream error bodies to the client', async () => {
     const { app } = makeApp({ fetchImpl: async () => ({ ok: false, status: 500, text: async () => 'secret' }) });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = await consentFor(app);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(502);
     expect(result.body.error).toBe('assistant_upstream_error');
     expect(result.body).not.toHaveProperty('secret');
@@ -114,7 +150,8 @@ describe('RASAN AgentX privacy handoff', () => {
       membershipError: true,
       fetchImpl: async () => { called = true; },
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(503);
     expect(result.body.error).toBe('assistant_scope_unavailable');
     expect(called).toBe(false);
@@ -126,7 +163,8 @@ describe('RASAN AgentX privacy handoff', () => {
       resolveAssistantScope: null,
       fetchImpl: async () => { called = true; },
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(503);
     expect(result.body.error).toBe('assistant_scope_unconfigured');
     expect(called).toBe(false);
@@ -138,7 +176,8 @@ describe('RASAN AgentX privacy handoff', () => {
       serviceUrl: 'http://public.example.com',
       fetchImpl: async () => { called = true; },
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(503);
     expect(result.body.error).toBe('assistant_unavailable');
     expect(called).toBe(false);
@@ -147,10 +186,98 @@ describe('RASAN AgentX privacy handoff', () => {
   it('keeps the feature disabled unless explicitly enabled', async () => {
     let called = false;
     const { app } = makeApp({ enabled: false, fetchImpl: async () => { called = true; } });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const result = await post(app, { conversationId: 7, text: 'hello' });
     expect(result.status).toBe(503);
     expect(result.body.error).toBe('assistant_disabled');
     expect(called).toBe(false);
+  });
+});
+
+describe('RASAN AgentX consent token', () => {
+  it('mints a token for a member and rejects the mint for a non-member', async () => {
+    const ok = makeApp();
+    const minted = await postTo(ok.app, '/assistant/consent', { conversationId: 7 });
+    expect(minted.status).toBe(200);
+    expect(typeof minted.body.consentToken).toBe('string');
+    expect(minted.body.expiresInMs).toBeGreaterThan(0);
+    expect(minted.headers['cache-control']).toMatch(/no-store/);
+
+    const outsider = makeApp({ membership: null });
+    const denied = await postTo(outsider.app, '/assistant/consent', { conversationId: 7 });
+    expect(denied.status).toBe(404);
+  });
+
+  it('rejects an expired consent token', async () => {
+    let called = false;
+    const { app } = makeApp({ fetchImpl: async () => { called = true; } });
+    const expired = mintConsentToken(SECRET, 42, 7, -1000);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: expired });
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_expired');
+    expect(called).toBe(false);
+  });
+
+  it('rejects a token minted for a different conversation', async () => {
+    let called = false;
+    const { app } = makeApp({ fetchImpl: async () => { called = true; } });
+    const token = mintConsentToken(SECRET, 42, 8);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_mismatch');
+    expect(called).toBe(false);
+  });
+
+  it('rejects a token minted for a different user', async () => {
+    let called = false;
+    const { app } = makeApp({ fetchImpl: async () => { called = true; } });
+    const token = mintConsentToken(SECRET, 999, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_mismatch');
+    expect(called).toBe(false);
+  });
+
+  it('rejects a token signed with the wrong secret', async () => {
+    let called = false;
+    const { app } = makeApp({ fetchImpl: async () => { called = true; } });
+    const forged = mintConsentToken('some-other-secret-value-here', 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: forged });
+    expect(result.status).toBe(403);
+    expect(result.body.error).toBe('assistant_consent_invalid');
+    expect(called).toBe(false);
+  });
+
+  it('does not mint when consent signing is disabled by a default secret', async () => {
+    const { app } = makeApp({ jwtSecret: 'dev-only-change-me' });
+    const result = await postTo(app, '/assistant/consent', { conversationId: 7 });
+    expect(result.status).toBe(503);
+    expect(result.body.error).toBe('assistant_unavailable');
+  });
+
+  it('writes a content-free audit trail without the prompt or reply', async () => {
+    const { app, audits } = makeApp();
+    const token = await consentFor(app);
+    const secretText = 'سري جداً لا يجب أن يُخزَّن';
+    const result = await post(app, { conversationId: 7, text: secretText, consentToken: token });
+    expect(result.status).toBe(200);
+    const events = audits.map((a) => a[4]);
+    expect(events).toContain('consent_granted');
+    expect(events).toContain('request_sent');
+    expect(events).toContain('response_received');
+    // لا نص ولا رد في أي صف تدقيق — فقط معرّفات وحالة.
+    const flat = JSON.stringify(audits);
+    expect(flat).not.toContain(secretText);
+    expect(flat).not.toContain('أهلاً');
+    for (const row of audits) {
+      expect(row).toHaveLength(7);
+      expect(row[5]).toMatch(/^(ok|assistant_consent_[a-z]+|upstream_error|timeout|invalid_response)$/);
+    }
+  });
+
+  it('audits a rejected consent attempt', async () => {
+    const { app, audits } = makeApp();
+    await post(app, { conversationId: 7, text: 'hello' });
+    expect(audits.some((a) => a[4] === 'consent_rejected' && a[5] === 'assistant_consent_missing')).toBe(true);
   });
 });
 
@@ -158,7 +285,8 @@ describe('RASAN AgentX handoff limits', () => {
   it('rejects text longer than the handoff limit before any network call', async () => {
     let called = false;
     const { app } = makeApp({ fetchImpl: async () => { called = true; } });
-    const result = await post(app, { conversationId: 7, text: 'ا'.repeat(8001), consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'ا'.repeat(8001), consentToken: token });
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('invalid_text');
     expect(called).toBe(false);
@@ -172,7 +300,8 @@ describe('RASAN AgentX handoff limits', () => {
         throw error;
       },
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(504);
     expect(result.body.error).toBe('assistant_timeout');
     expect(result.body).not.toHaveProperty('secret');
@@ -182,7 +311,8 @@ describe('RASAN AgentX handoff limits', () => {
     const { app } = makeApp({
       fetchImpl: async () => ({ ok: true, text: async () => 'x'.repeat(32769) }),
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(502);
     expect(result.body.error).toBe('assistant_invalid_response');
   });
@@ -195,7 +325,8 @@ describe('RASAN AgentX handoff limits', () => {
         return { ok: true, text: async () => JSON.stringify({ reply: '  ردّ المخدوم  ' }) };
       },
     });
-    const result = await post(app, { conversationId: 7, text: '  نص المستخدم  ', consent: true });
+    const token = await consentFor(app);
+    const result = await post(app, { conversationId: 7, text: '  نص المستخدم  ', consentToken: token });
     expect(result.status).toBe(200);
     expect(result.body.reply).toBe('  ردّ المخدوم  ');
     expect(result.headers['cache-control']).toMatch(/no-store/);
@@ -209,7 +340,8 @@ describe('RASAN AgentX handoff limits', () => {
       resolveAssistantScope: async () => ({}),
       fetchImpl: async () => { called = true; },
     });
-    const result = await post(app, { conversationId: 7, text: 'hello', consent: true });
+    const token = mintConsentToken(SECRET, 42, 7);
+    const result = await post(app, { conversationId: 7, text: 'hello', consentToken: token });
     expect(result.status).toBe(403);
     expect(result.body.error).toBe('assistant_not_enabled_for_business');
     expect(called).toBe(false);
