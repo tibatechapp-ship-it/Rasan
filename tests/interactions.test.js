@@ -222,8 +222,8 @@ describe('الردود (Replies) — مرجع معرّف فقط، النص ال�
     expect(src).toMatch(/reason: "reply_invalid"/);
     // يُخزَّن في INSERT ويُبث ويُجلب
     // AAD: nonce رُكن إضافي في INSERT نفسه (قيد فريد على المحادثة+المرسل+nonce)
-    expect(src).toMatch(/attachment_id, reply_to_id, nonce\) VALUES \(\?,\s*\?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
-    expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo \}/);
+    expect(src).toMatch(/attachment_id, reply_to_id, nonce, sender_device, counter, aad_version\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
+    expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo, senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion: hasSeq \? 2 : 1 \}/);
     expect(src).toMatch(/m\.reply_to_id AS replyTo/);
   });
 

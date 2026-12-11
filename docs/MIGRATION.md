@@ -1,0 +1,64 @@
+# الترحيل (Migrations) — تغييرات المخطط التي تحتاج انتباهاً عند النشر
+
+كل ترحيل هنا **تلقائي ولا يحتاج خطوة يدوية**: يعمل عند فتح القاعدة (`server/db.js`)
+ويكون idempotent (تكرار التشغيل لا يغيّر شيئاً). الغرض من الصفحة أن يعرف المشغّل ماذا
+يحدث، وكم يستغرق، وكيف يتحقق.
+
+---
+
+## M1 — رقم تسلسل لكل جهاز (F1 / T11) — 2026-12
+
+### ماذا يتغيّر
+أعمدة جديدة على `messages`:
+
+| العمود | النوع | المعنى |
+|---|---|---|
+| `sender_device` | TEXT | معرّف جهاز المرسل `d<32 hex>`، أو `"legacy"` للصفوف القديمة |
+| `counter` | INTEGER | رقم الرسالة داخل (المحادثة، المرسل، الجهاز) يبدأ من 1 |
+| `aad_version` | INTEGER | `1` = AAD قديم (conv/from/type/nonce)، `2` = يضيف device+counter |
+
+فهرس جديد:
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_seq
+  ON messages (conversation_id, sender_device, counter)
+  WHERE sender_device IS NOT NULL AND counter IS NOT NULL;
+```
+
+الرسائل الجديدة تعمل بـ`aad_version = 2`؛ كل صف سابق يبقى `1` ويُفك بالصيغة القديمة
+(توافق خلفي كامل، لا إعادة تشفير ولا فقدان رسائل).
+
+### ماذا يفعل الترحيل عند الإقلاع
+1. يضيف الأعمدة إن لم تكن موجودة (`ALTER TABLE ... ADD COLUMN` محروس بفحص `PRAGMA table_info`).
+2. `backfillMessageSequences()`: يملأ الصفوف التي `sender_device IS NULL` بـ
+   - `sender_device = 'legacy'`
+   - `aad_version = 1`
+   - `counter` = تسلسل تصاعدي **لكل محادثة** مرتّب بـ`(time, id)`، ويبدأ من
+     `MAX(counter)` الموجود مسبقاً في تلك المحادثة (فتحصين ضد تشغيل جزئي/متكرر).
+3. ينشئ `idx_msg_seq` **بعد** الـbackfill — وإلا فشل الفهرس الفريد على صفوف بلا قيمة.
+
+التكلفة: مسح واحد لجدول `messages` (بحسب حجمه)، مرة واحدة فقط — بعدها كل الصفوف لها
+`sender_device` فيصبح الـbackfill لا-شيئاً (WHERE لا يطابق شيئاً).
+
+### التحقق بعد النشر
+```bash
+# لا صفوف بلا جهاز/عدّاد
+sqlite3 rasan.db "SELECT COUNT(*) FROM messages WHERE sender_device IS NULL OR counter IS NULL;"   # => 0
+
+# توازن الإصدارات
+sqlite3 rasan.db "SELECT aad_version, COUNT(*) FROM messages GROUP BY aad_version;"                 # => 1: N، 2: M
+
+# الفهرس موجود
+sqlite3 rasan.db "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_msg_seq';"        # => idx_msg_seq
+```
+
+### ملاحظات تشغيلية
+- **لا خطوة توافق مطلوب** على المتصفحات القديمة: عميل قديم لا يرسل `senderDevice`/
+  `counter`، فيقبل الخادم رسالته بلا seq (`aad_version = 1`). النتيجة: رسائل العميل
+  القديم لا تُفحص للتسلسل — تُحرس عند تحديثه. لا رفض ولا تعطّل.
+- **النسخ الاحتياطي قبل الترقية** معتاد: `cp rasan.db rasan.db.bak-$(date +%F)`.
+- **تراجع (rollback)**: الأعمدة إضافية ولا يقرأها كود أقدم — إعادة تشغيل الإصدار السابق
+  آمنة (تُهمل الأعمدة والفهرس). لا حذف أعمدة تلقائي.
+- **الأجهزة**: `sender_device` مشتق من IndexedDB على العميل (`deviceId`)، فلا يوجد مفتاح
+  يُدار على الخادم ولا سر جديد في الترحيل. الرسائل القديمة تبقى `legacy` للأبد — وهذا
+  مقصود: تُعاد قراءتها كحقيقة تاريخية لا كنطاق تسلسل حي.

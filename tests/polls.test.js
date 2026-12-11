@@ -236,7 +236,8 @@ describe('عقد الأسلاك — server.js وdb.js والواجهة', () => {
     expect(a).toMatch(/\$\("poll-btn"\)\?\.addEventListener\("click"/);
     expect(a).toMatch(/\$\("poll-form"\)\?\.addEventListener\("submit"/);
     // AAD (nonce لكل رسالة): الاستطلاع يُشفَّر عبر sealMessage مع نوع poll
-    expect(a).toMatch(/const \{ ciphertext, iv, nonce \} = await sealMessage\(state\.activeKey, JSON\.stringify\(\{ kind: "poll", question, options \}\), \{ conversationId: state\.activeConv\.id, type: "poll" \}\)/);
+    expect(a).toMatch(/const sealed = await sealMessage\(state\.activeKey, JSON\.stringify\(\{ kind: "poll", question, options \}\), \{ conversationId: state\.activeConv\.id, type: "poll" \}\)/);
+    expect(a).toMatch(/sendOrQueue\(\{\s*\.\.\.sealed, conversationId: state\.activeConv\.id, type: "poll"/);
     expect(a).toMatch(/type: "poll"/);
   });
 

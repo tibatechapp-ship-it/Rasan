@@ -1,8 +1,8 @@
 # Threat Model — Rasan
 
-**Version:** 2.0
+**Version:** 2.1
 **Date:** 2026-10-27
-**Status:** T1 MITIGATED (crypto + UI layers proven by 15 tests)
+**Status:** T1 MITIGATED (crypto + UI layers proven by 15 tests) · T2/T8/T11 MITIGATED · T3 (forward secrecy) OPEN
 
 ## Scope
 1:1 messaging over Web Crypto (ECDH P-256 + AES-GCM), PWA, 12 languages,
@@ -22,6 +22,7 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 | T8 | MED | No sender identity binding | **MITIGATED** | `senderId` داخل AAD لكل رسالة مرسلة في `web/app.js` — انتحال مرسل = فشل فك |
 | T9 | INFO | state.myKeys verify | ADDRESSED | — |
 | T10 | MED | No key pinning/rotation | **PARTIAL** | TOFU pins; no rotation UI |
+| T11 | MED | No per-conversation sequence → reorder / hidden deletion undetected | **MITIGATED (F1)** | عدّاد لكل (محادثة، مرسل، جهاز) في AAD v2 + `idx_msg_seq` + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37) |
 
 ## T1 — Mitigation Detail
 
@@ -79,9 +80,48 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 - **`server/mls.js` بنية بروح MLS** (إبوكات + أغلفة لكل عضو + commitment) وليست
   تنفيذاً متوافقاً مع RFC 9420 — صيغة السلك الرسمية غير منفَّذة.
 - **البيانات الوصفية مكشوفة** للخادم: العضوية، التوقيت، الأحجام، الأنواع، التفاعلات.
-- **AAD لا يعالج إعادة الترتيب في العرض:** الرسالة القديمة المعاد إرسالها بعد حذفها من
-  كاشف العميل (سقف 5000) تسقط عند كاشف التخزين إن أعيد بثها بنفس nonce، لكن لا يوجد
-  رقم تسلسل لكل محادثة يمنع عرضها بترتيب مختلف.
+- **إعادة الترتيب/الحذف الخفي:** كان مفتوحاً (بلا رقم تسلسل لكل محادثة) — أُغلق في F1
+  كبند مستقل **T11** أدناه. يبقى الحد أن الفحص على مستوى العميل فقط: خادم خبيث يستطيع
+  حجب رسالة (فتظهر فجوة) لكنه لا يستطيع تقديم ترتيب مزوّر بصمت.
+
+## T11 — Per-conversation sequence: reorder / hidden deletion (MITIGATED — F1)
+
+**الخطر:** خادم (أو وسيط) يعيد ترتيب الرسائل المعروضة أو يحجب واحدة بصمت. سابقاً كان
+`nonce` يمنع إعادة البث المكرر فقط، ولا شيء يمنع «حجب #5 وعرض #4 ثم #6» أو تقديم ترتيب
+مختلف — البند T3 سابقاً في `docs/SOCKET_PROTOCOL.md` كان إشارة خاطئة (T3 = forward secrecy).
+
+**الآلية:**
+1. كل جهاز يحصل على معرّف ثابت `d<32 hex>` (`web/app.js::ensureDeviceId` → IndexedDB
+   `deviceId`؛ القاعدة `^d[0-9a-f]{16,62}$`).
+2. عدّاد إرسال لكل محادثة يبدأ من 1 ويزيد واحداً لكل رسالة
+   (`web/seq.js::nextSendCounter`، الحد الأعلى 4294967295). العدّاد يُحجز داخل
+   `sealMessage` قبل أي await، فلا تتكرر الأرقام تحت الإرسال المتزامن.
+3. AAD v2 يربط الرقم والجهاز بالحمولة: `rasan-v2|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>`
+   (`web/crypto.js::messageAadV2`)؛ `aad_version` محفوظ على الصف، والصفوف القديمة تُفك بـv1.
+4. العميل يتتبّع آخر عدّاد مستقبَل لكل (محادثة، مرسل، جهاز) ويصنّف كل وارد:
+   `new` (التالي بالضبط) / `dup` (≤ المعروف ⇒ إعادة بث أو تكرار) / `gap` (قفزة ⇒
+   عدد مفقود معلن) / `invalid`. عند `gap`: تنبيه + إعادة جلب المحادثة
+   (`noteSeqOnReceive` / `resyncActiveConversation`).
+5. الخادم يتحقّق صارماً (`bad_counter` مع `expected`)، ويرفض حجز عدّاد مستخدم من جهاز
+   آخر (قيد UNIQUE على (conversation_id, sender_device, counter) = `idx_msg_seq`).
+
+**حدود معلنة:**
+- **أول رسالة من جهاز جديد تُعدّ أساساً** مع إعلان المفقود بلا إنذار — لا يمكن التمييز
+  بين تاريخ مبتور ورسائل حُذفت قبل أول اتصال. الكشف يبدأ بعد تثبيت الأساس (وهذا مقصود
+  لمنع إنذارات كاذبة وإعادة جلب لا نهائية عند أول دخول).
+- **الحذف الظاهر (tombstone)** ما زال مساراً شرعياً مختلفاً عن الحذف الخفي: الخادم يبثّ
+  `message:deleted`، والعميل يزيل. T11 يخصّ الحجب/الإعادة الصامتة.
+- **الفحص في العميل**، لذا جهاز جديد (بلا سجل محلي) يبدأ بلا أساس؛ والأجهزة الأخرى
+  تحرس نفسها. لا يحتاج الخادم أن يكون أميناً لكشف الحجب — لكنه يستطيع دائماً إسقاط
+  الرسائل كلياً (يصبح نقصاً ظاهراً، لا تزويراً صامتاً).
+- **حدّ ذاكرة** 2000 مدخل (محادثة×مرسل×جهاز) في الجلسة؛ الأقدم يُسقط بأمان (يعود حدّ
+  الأساس عند أول رسالة تالية لذلك الجهاز).
+
+**الدليل:** `tests/message-seq.test.js` — 37 اختباراً: وحدة `RasanSeq` (تكرار/فجوة/تعدد
+أجهزة/تعدد محادثات/سقف ذاكرة/قيم غير صالحة)، AAD v2 (الصيغة، تغيير أي حقل، تعارض v1/v2،
+تلاعب بالعدّاد)، التخزين (الأعمدة، الفهرس الفريد الجزئي، تعارض الفتحة، الصفوف القديمة،
+الترتيب والقيمة الابتدائية للـbackfill، idempotency، البدء الجزئي)، وعقد مصدري على
+`web/index.html` / `web/app.js` / `server/server.js` / `server/db.js`.
 
 ## T8 — Sender binding (MITIGATED)
 Sender fingerprint (SHA-256 of identity pubkey, first 8 bytes) is included in AAD.

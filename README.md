@@ -36,7 +36,9 @@
 | **478 اختباراً زمنياً أخضر** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** + الجوال `flutter test` = **47/47** + E2E Playwright = **3/3** رحلة زائر كاملة |
 | CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
 | أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (conversationId + senderId + type + nonce عشوائي، وقيد UNIQUE في القاعدة يمنع إعادة البث) — موثق في [SECURITY.md](SECURITY.md). **بصراحة:** لا forward secrecy لكل رسالة (مفاتيح ثابتة-ثابتة؛ Double Ratchet على خارطة MLS) |
-| بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD |
+| بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD، و`senderDevice`/`counter` (AAD v2) + `message:rejected{bad_counter}` |
+| رقم تسلسل يكشف الحجب والإعادة | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t11--per-conversation-sequence-reorder--hidden-deletion-mitigated--f1) — **T11 MITIGATED**: عدّاد لكل (محادثة، مرسل، جهاز) داخل AAD v2 + `idx_msg_seq` فريد + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37 اختباراً) |
+| ترحيل القاعدة | [docs/MIGRATION.md](docs/MIGRATION.md) — تغييرات المخطط التلقائية (بدءاً من M1: أعمدة seq + backfill + فهرس)، والتحقق بعد النشر والتراجع |
 | قائمة فحص ميداني | [docs/FIELD_CHECKLIST.md](docs/FIELD_CHECKLIST.md) — **25 بنداً على أجهزة حقيقية** (8 أقسام، كل بند مُرسّخ لاختباره الآلي) بحرس CI يمنع الانزياح والنتائج المصطنعة — النتائج تُسجل في CHANGELOG عند التنفيذ |
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |
 | إشعار طوارئ مطابق | قالب `emergency` متطابق بايت-بايت بين الخادم والجوال، مع اختبار رجعي يمنع الانجراف |
