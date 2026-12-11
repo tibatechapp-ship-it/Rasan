@@ -126,6 +126,8 @@ function noteSeqOnReceive(msg) {
     conversationId: msg.conversationId, senderId: msg.senderId,
     senderDevice: msg.senderDevice, counter: msg.counter,
   });
+  // أساس جديد (new) = المحادثة تتدفق طبيعياً ⇒ صفّر عدّاد محاولات المزامنة
+  if (res.status === "new" && state._seqResync) delete state._seqResync[msg.conversationId];
   if (res.status === "gap") {
     const conv = state.convs.find(c => c.id === msg.conversationId);
     if (conv) conv._seqGap = (conv._seqGap || 0) + res.missing;
@@ -134,13 +136,30 @@ function noteSeqOnReceive(msg) {
   }
   return res.status;
 }
-function resyncActiveConversation(conversationId) {
-  if (state.activeConv?.id !== conversationId) return;
+// حرس ضد الحلقة: 3 محاولات كحد أقصى لكل محادثة داخل نافذة دقيقة، ثم رسالة
+// واضحة وتوقّف — لا إعادة جلب لا نهائية. العودة إلى التدفّق الطبيعي (رسالة
+// بترقيم متصل) تصفّر العدّاد، وكذلك انقضاء النافذة.
+const MAX_SEQ_RESYNC_ATTEMPTS = 3;
+const SEQ_RESYNC_WINDOW_MS = 60 * 1000;
+function resyncActiveConversation(conversationId, opts = {}) {
+  if (state.activeConv?.id !== conversationId) return false;
   const now = Date.now();
   state._lastSeqResync = state._lastSeqResync || {};
-  if (now - (state._lastSeqResync[conversationId] || 0) < 5000) return; // حد أعلى: لا حلقة جلب
+  state._seqResync = state._seqResync || {};
+  let rec = state._seqResync[conversationId];
+  if (!rec || now - rec.since > SEQ_RESYNC_WINDOW_MS) {
+    rec = state._seqResync[conversationId] = { n: 0, since: now };
+  }
+  // خنق زمني (5ث) لمنع تكرار الجلب من عدة رسائل متتابعة — يتجاوزه bad_counter فقط
+  if (!opts.force && now - (state._lastSeqResync[conversationId] || 0) < 5000) return false;
+  if (rec.n >= MAX_SEQ_RESYNC_ATTEMPTS) {
+    showToast(t("seqResyncFailedToast"), "error");
+    return false;
+  }
+  rec.n += 1;
   state._lastSeqResync[conversationId] = now;
   openConversation(state.activeConv).catch((e) => console.error("seq resync failed:", e));
+  return true;
 }
 // بذر العدّادات من التاريخ: أعلى عدّاد إرسال لهذا الجهاز (استئناف بعد إعادة
 // تحميل الصفحة) وأعلى عدّاد استقبال لكل (مرسل، جهاز) — بلا تقارير فجوات ماضية.
@@ -632,11 +651,9 @@ async function connectSocket() {
       state.outbox = state.outbox.filter((o) => o.conversationId !== rejConvId);
       saveOutbox();
       showToast(t("seqResyncToast"), "error");
-      if (rejConvId && state.activeConv?.id === rejConvId) {
-        state._lastSeqResync = state._lastSeqResync || {};
-        state._lastSeqResync[rejConvId] = 0;
-        openConversation(state.activeConv).catch((e) => console.error("seq resync failed:", e));
-      }
+      // إعادة المزامنة تمرّ عبر الحرس نفسه — bad_counter يتجاوز الخنق الزمني
+      // فقط، ولا يتجاوز سقف المحاولات (3) فلا حلقة.
+      if (rejConvId) resyncActiveConversation(rejConvId, { force: true });
     }
   });
 

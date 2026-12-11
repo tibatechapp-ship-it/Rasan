@@ -355,8 +355,9 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
     expect(appSrc).toMatch(/if \(noteSeqOnReceive\(msg\) === "dup"\) return;/);
     expect(appSrc).toMatch(/res\.status === "gap"[\s\S]{0,400}?resyncActiveConversation\(msg\.conversationId\)/);
     expect(appSrc).toMatch(/showToast\(`\$\{t\("seqGapToast"\)\} \(\$\{res\.missing\}\)`, "error"\)/);
-    expect(appSrc).toMatch(/function resyncActiveConversation\(conversationId\)/);
-    expect(appSrc).toMatch(/< 5000\) return;/); // حد أعلى ضد حلقة جلب
+    expect(appSrc).toMatch(/function resyncActiveConversation\(conversationId, opts = \{\}\)/);
+    expect(appSrc).toMatch(/< 5000\) return false;/); // خنق زمني ضد تكرار الجلب
+    expect(appSrc).toMatch(/rec\.n >= MAX_SEQ_RESYNC_ATTEMPTS/); // + سقف 3 محاولات
   });
 
   it('العميل: التاريخ يبذر العدّادات (استئناف آمن بعد إعادة تحميل)', () => {
@@ -418,5 +419,121 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
     const idxAt = dbSrc.indexOf('CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_seq');
     expect(backfillAt).toBeGreaterThan(-1);
     expect(idxAt).toBeGreaterThan(backfillAt); // الترقية قبل فرض القيد
+  });
+});
+
+// ===== الطبقة 5: تحقق تشغيلي (لا عقد مصدري فقط) =====
+// نستخرج الدالتين الحقيقيتين من web/app.js ونشغّلهما ببيئة وهمية، فنثبت
+// سلوك المستخدم الفعلي: الأساس الصامت، فك الرسالة القديمة، وحرس الـ3 محاولات.
+const extractFn = (name) => {
+  const m = appSrc.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
+  if (!m) throw new Error(`function ${name} not found in web/app.js`);
+  return m[0];
+};
+
+const noteHarness = () => {
+  const state = { convs: [{ id: 1 }], activeConv: null, _lastSeqResync: {}, _seqResync: {} };
+  const toasts = [];
+  const resyncs = [];
+  const fn = new Function(
+    'state', 'RasanSeq', 'seqState', 'showToast', 't', 'resyncActiveConversation',
+    `${extractFn('noteSeqOnReceive')}\nreturn noteSeqOnReceive;`,
+  )(
+    state, S(), () => (state._seq = state._seq || S().createState()),
+    (m) => toasts.push(m), (k) => k, (cid) => resyncs.push(cid),
+  );
+  return { state, toasts, resyncs, fn };
+};
+
+const resyncHarness = (dest) => {
+  const calls = [];
+  const toasts = [];
+  const dialogs = [];
+  const state = { activeConv: { id: dest }, _lastSeqResync: {}, _seqResync: {} };
+  const fn = new Function(
+    'state', 'showToast', 't', 'openConversation',
+    `const MAX_SEQ_RESYNC_ATTEMPTS = 3;\nconst SEQ_RESYNC_WINDOW_MS = 60 * 1000;\n` +
+    `${extractFn('resyncActiveConversation')}\nreturn resyncActiveConversation;`,
+  )(
+    state,
+    (m) => toasts.push(m),
+    (k) => k,
+    (c) => { dialogs.push(c); return Promise.resolve(); },
+  );
+  return { state, calls, toasts, dialogs, fn };
+};
+
+describe('F1 تشغيلي — أساس صامت، فك قديم، وحرس المزامنة', () => {
+  it('أول رسالة من جهاز جديد = أساس: بلا إنذار وبلا إعادة مزامنة', () => {
+    const h = noteHarness();
+    expect(h.fn({ conversationId: 1, senderId: 9, senderDevice: DEV_A, counter: 7 })).toBe('new');
+    expect(h.toasts).toEqual([]);        // لا إنذار للمستخدم
+    expect(h.resyncs).toEqual([]);       // لا جلب
+    // ثم فجوة حقيقية بعد الأساس → إنذار + مزامنة واحدة
+    expect(h.fn({ conversationId: 1, senderId: 9, senderDevice: DEV_A, counter: 9 })).toBe('gap');
+    expect(h.toasts).toHaveLength(1);
+    expect(h.toasts[0]).toMatch(/seqGapToast/);
+    expect(h.resyncs).toEqual([1]);
+    // إعادة بث نفس الرسالة = dup، بلا إنذار إضافي
+    expect(h.fn({ conversationId: 1, senderId: 9, senderDevice: DEV_A, counter: 9 })).toBe('dup');
+    expect(h.toasts).toHaveLength(1);
+  });
+
+  it('رسالة قديمة (بلا جهاز/عدّاد) تُصنَّف legacy بلا إنذار', () => {
+    const h = noteHarness();
+    expect(h.fn({ conversationId: 1, senderId: 9 })).toBe('legacy');
+    expect(h.fn({ conversationId: 1, senderId: 9, senderDevice: DEV_A, counter: 0 })).toBe('legacy');
+    expect(h.toasts).toEqual([]);
+    expect(h.resyncs).toEqual([]);
+  });
+
+  it('رسالة قديمة فعلية تُفكّ: AAD v1 (بلا جهاز/عدّاد) تعمل و v2 ترفض الوسم القديم', async () => {
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const legacyAad = C().messageAad({ conversationId: 1, senderId: 9, type: 'text', nonce: 'ab'.repeat(16) });
+    const aadV2 = C().messageAadV2({ conversationId: 1, senderId: 9, type: 'text', nonce: 'ab'.repeat(16), senderDevice: DEV_A, counter: 5 });
+    const sealedLegacy = await C().encrypt(key, 'رسالة قديمة', legacyAad);
+    // الصف القديم Partial: aad_version = 1 → يفك بالوسم v1 كما هو
+    await expect(C().decrypt(key, sealedLegacy.ciphertext, sealedLegacy.iv, legacyAad)).resolves.toBe('رسالة قديمة');
+    // لو بُني له وسم v2 خطأً يفشل الفك (لا خلط صامت بين الإصدارين)
+    await expect(C().decrypt(key, sealedLegacy.ciphertext, sealedLegacy.iv, aadV2)).rejects.toThrow();
+    // والفرع في app.js يختار v1 حين يغيب الجهاز/العدّاد
+    // v2 فقط عند aadVersion=2 + جهاز/عدّاد صالحين؛ غير ذلك يسقط إلى وسم v1
+    expect(appSrc).toMatch(/\(m\.aadVersion === 2 \|\| m\.aad_version === 2\) && m\.senderDevice && RasanSeq\.isValidCounter\(m\.counter\)[\s\S]{0,400}?return RasanCrypto\.messageAad\(/);
+  });
+
+  it('حرس الحلقة: 3 محاولات كحد أقصى ثم رسالة واضحة وتوقّف فعلي', () => {
+    const h = resyncHarness(1);
+    expect(h.fn(1)).toBe(true);
+    expect(h.fn(1)).toBe(false);        // الخنق الزمني (5ث) يمنع التكرار الفوري
+    expect(h.dialogs).toHaveLength(1);
+    expect(h.fn(1, { force: true })).toBe(true);
+    expect(h.fn(1, { force: true })).toBe(true);
+    expect(h.dialogs).toHaveLength(3);  // السقف = 3 جلب كحد أقصى
+    for (let i = 0; i < 5; i += 1) h.fn(1, { force: true });
+    expect(h.dialogs).toHaveLength(3);  // لا رابع — الحلقة مكسورة رياضياً
+    expect(h.toasts.at(-1)).toBe('seqResyncFailedToast'); // ورسالة مفهومة
+    expect(appSrc).toMatch(/const MAX_SEQ_RESYNC_ATTEMPTS = 3;/);
+    expect(i18nSrc.match(/seqResyncFailedToast/g)).toHaveLength(2); // ar + en
+  });
+
+  it('تصفير العدّاد: تدفّق طبيعي جديد يعيد الأهلية، وانقضاء النافذة كذلك', () => {
+    const h = resyncHarness(1);
+    h.fn(1); h.fn(1, { force: true }); h.fn(1, { force: true });
+    expect(h.fn(1, { force: true })).toBe(false);
+    // نافذة منتهية → عدّاد جديد
+    h.state._seqResync[1].since -= 61 * 1000;
+    expect(h.fn(1, { force: true })).toBe(true);
+    // رسالة بترقيم متصل تمسح السجل
+    const n = noteHarness();
+    n.state._seqResync[1] = { n: 3, since: Date.now() };
+    n.fn({ conversationId: 1, senderId: 9, senderDevice: DEV_A, counter: 1 });
+    expect(n.state._seqResync[1]).toBeUndefined();
+  });
+
+  it('عقد مصدري: bad_counter يمرّ عبر الحرس (force) ولا يستدعي openConversation مباشرة', () => {
+    const rejBlock = appSrc.slice(appSrc.indexOf('"message:rejected"'), appSrc.indexOf('"member:role"'));
+    expect(rejBlock).toMatch(/resyncActiveConversation\(rejConvId, \{ force: true \}\)/);
+    expect(rejBlock).not.toMatch(/openConversation\(state\.activeConv\)/);
+    expect(rejBlock).not.toMatch(/_lastSeqResync\[rejConvId\] = 0/);
   });
 });
