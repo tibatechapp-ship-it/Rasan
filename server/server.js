@@ -168,6 +168,17 @@ io.on("connection", (socket) => {
       socket.emit("message:rejected", { conversationId, reason: "bad_nonce" });
       return;
     }
+    // F1 (T11): الجهاز + العدّاد. senderDevice معرّف يولّده العميل مرة واحدة
+    // ويحفظه محلياً (d + 32 حرفاً hex)، والعدّاد يبدأ من 1 ويتزايد 1 لكل رسالة
+    // من ذلك الجهاز في تلك المحادثة. غيابهما مسموح (عملاء أقدم) لكن العميل
+    // الحديث يرسلهما دائماً، وكل ما يُرسل منهما يُتحقق منه صراحةً.
+    const seqDevice = payload.senderDevice;
+    const seqCounter = payload.counter;
+    const hasSeq = seqDevice != null || seqCounter != null;
+    if (hasSeq && (typeof seqDevice !== "string" || !/^d[0-9a-f]{16,62}$/.test(seqDevice) || !Number.isInteger(seqCounter) || seqCounter < 1 || seqCounter > 4294967295)) {
+      socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
+      return;
+    }
 
     const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(conversationId, uid);
     if (!m) return;
@@ -235,6 +246,21 @@ io.on("connection", (socket) => {
     }
 
     const time = Date.now();
+    // F1: فتحة تسلسل مشغولة = إما إعادة محاولة لنفس الرسالة (نفس nonce) فتُقرّ
+    // بالصف الأصلي، أو تصادم حقيقي (عميل أُعيد ضبطه / رسالة أُعيد ترتيبها) —
+    // يُرفض صراحةً مع الرقم المتوقع كي يعيد العميل المزامنة بدل الكتابة العمياء.
+    if (hasSeq) {
+      const slot = db.prepare("SELECT id, time, sender_id, nonce FROM messages WHERE conversation_id = ? AND sender_device = ? AND counter = ?").get(conversationId, seqDevice, seqCounter);
+      if (slot) {
+        if (slot.sender_id === uid && nonce && slot.nonce === nonce && typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
+          socket.emit("message:ack", { clientId, id: slot.id, time: slot.time, duplicate: true });
+        } else {
+          const max = db.prepare("SELECT MAX(counter) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
+          socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: (max?.mx || 0) + 1, got: seqCounter });
+        }
+        return;
+      }
+    }
     // المؤقت الفعّال (P6 — نمط Signal): مدة المرسل الصريحة (>0) تتفوق، وإلا
     // ترث الرسالة مؤقت المحادثة الافتراضي (conv.ttl_seconds) — فمثلاً محادثة
     // ضبطت على «يوم» تجعل كل رسالة جديدة تختفي بعد يوم دون فعل من المرسل.
@@ -242,7 +268,7 @@ io.on("connection", (socket) => {
     const effTtl = senderTtl || (Number.isInteger(conv.ttl_seconds) && conv.ttl_seconds > 0 ? conv.ttl_seconds : 0);
     let info;
     try {
-      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null);
+      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, hasSeq ? 2 : 1);
     } catch (e) {
       // إعادة إرسال نفس nonce (إعادة محاولة بعد انقطاع): الصف موجود — أرسل
       // إقراراً بالصف الأصلي بدل رسالة مكررة. أي خطأ آخر يُرفع كما هو.
@@ -253,7 +279,7 @@ io.on("connection", (socket) => {
       }
       return;
     }
-    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo };
+    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion: hasSeq ? 2 : 1 };
     // clientId: معرّف يوضعه العميل لرسائل طابور الأوفلاين (≤ 64 حرفاً) — يمرّ
     // مع البث كي يستبدل العميل نسخته المتفائلة بالنسخة الرسمية دون تكرار.
     if (typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
@@ -313,7 +339,7 @@ io.on("connection", (socket) => {
 
   socket.on("message:edit", ({ messageId, ciphertext, iv }) => {
     if (!Number.isInteger(messageId) || !ciphertext || !iv) return;
-    const row = db.prepare("SELECT conversation_id, sender_id, type, nonce FROM messages WHERE id = ?").get(messageId);
+    const row = db.prepare("SELECT conversation_id, sender_id, type, nonce, sender_device, counter, aad_version FROM messages WHERE id = ?").get(messageId);
     if (!row || row.sender_id !== uid) { socket.emit("message:rejected", { reason: "not_owner" }); return; }
     if (row.type === "file") { socket.emit("message:rejected", { reason: "cannot_edit_file" }); return; }
     const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(row.conversation_id, uid);
@@ -321,7 +347,8 @@ io.on("connection", (socket) => {
     const now = Date.now();
     db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?").run(ciphertext, iv, now, messageId);
     // nonce/senderId/type/conversationId تُرسل مع التعديل كي يبني المستقبل نفس AAD
-    io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce: row.nonce || null, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type });
+    // F1: senderDevice/counter/aadVersion أيضاً — بدونهما يفشل فك AAD v2 بعد التعديل
+    io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce: row.nonce || null, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: row.aad_version || 1 });
   });
 
   // --- Call signaling (relays only — validation + busy tracking, no storage) ---
@@ -520,7 +547,7 @@ app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   const before = Number(req.query.before);
   const whereBefore = Number.isInteger(before) && before > 0 ? "AND m.id < ?" : "";
   const params = Number.isInteger(before) && before > 0 ? [req.params.id, before] : [req.params.id];
-  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
+  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
   // has_more + oldestId: يعرف العميل هل يعرض زر «الأقدم» ومؤشر النداء التالي —
   // بدون عدّ إضافي: امتلاء الصفحة = غالباً المزيد (تقريب مقبول لأرشيف المحادثات)
   // وأدق من ذلك: قبلتّ إذا كانت أعلى الصفحة ليست أقدم رسالة في المحادثة.

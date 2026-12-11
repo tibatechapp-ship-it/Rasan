@@ -130,7 +130,9 @@ describe('التخزين — قيد UNIQUE يمنع إعادة بث نفس ال�
 describe('عقد مصدري — nonce في كل مسار إرسال/فك', () => {
   it('sealMessage موجود ويستخدم AAD', () => {
     expect(appSrc).toMatch(/async function sealMessage\(/);
-    expect(appSrc).toMatch(/RasanCrypto\.messageAad\(\{ conversationId, senderId: state\.user\.id, type, nonce \}\)/);
+    // F1: الرسائل الجديدة تُشفّر بـAAD v2 (جهاز + عدّاد) — انظر tests/message-seq.test.js
+    // لمسار v1 القديم (aad_version = 1) الذي يبقى للصفوف السابقة.
+    expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId, senderId: state\.user\.id, senderDevice, type, nonce, counter \}\)/);
     expect(appSrc).toMatch(/RasanCrypto\.encrypt\(key, plaintext, aad\)/);
   });
 
@@ -141,10 +143,13 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
     }
     const sealCalls = appSrc.match(/sealMessage\(/g) || [];
     expect(sealCalls.length).toBeGreaterThanOrEqual(5); // تعريف + 4 نداءات
-    // كل sendOrQueue بعد تشفير يحمل nonce (لا site نُسي)
+    // كل sendOrQueue بعد تشفير يبسط الحمولة المشفّرة (وفيها nonce/جهاز/عدّاد/
+    // إصدار AAD) — لا site يبني الحقول يدوياً فينسى nonce
     const payloads = [...appSrc.matchAll(/sendOrQueue\(\{[\s\S]{0,400}?\}\)/g)].map((m) => m[0]);
     expect(payloads.length).toBeGreaterThanOrEqual(4);
-    for (const p of payloads) expect(p).toMatch(/nonce/);
+    for (const p of payloads) expect(p).toMatch(/\.\.\.sealed/);
+    // والمصدر الوحيد للحقول هو sealMessage نفسه
+    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2 \};/);
   });
 
   it('التعديل يبني AAD من هوية الرسالة نفسها', () => {
@@ -167,7 +172,7 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
   it('الخادم: تحقق صيغة، إدراج، بث، تاريخ، وتعديل — كلها تحمل nonce', () => {
     expect(serverSrc).toMatch(/\/\^\[0-9a-f\]\{32\}\$\//);
     expect(serverSrc).toContain('reason: "bad_nonce"');
-    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*nonce\)/);
+    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*nonce, sender_device, counter, aad_version\)/);
     expect(serverSrc).toMatch(/m\.nonce/);
     expect(serverSrc).toMatch(/emit\("message:edited", \{[^}]*nonce:/);
     // إعادة المحاولة بعد انقطاع: نفس nonce = إقرار بالصف الأصلي لا صف جديد

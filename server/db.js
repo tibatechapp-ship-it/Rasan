@@ -243,6 +243,69 @@ try {
 } catch (e) {
   console.error("nonce index:", e.message);
 }
+// ==== F1: أرقام تسلسل لكل جهاز (seq numbers) ====
+// المشكلة (T11): بلا رقم تسلسل داخل المحادثة يستطيع من يتحكم بالخادم حذف
+// رسالة أو إعادة ترتيبها بصمت، والعميل لا يملك أي مرجع يكشف الفجوة — AAD v1
+// كان يربط (محادثة/مرسل/نوع/nonce) لكنه لا يربط الموضع، فإعادة عرض رسالة
+// صحيحة في موضع آخر تبقى صالحة. الحل: عدّاد يبدأ من 1 لكل (محادثة، جهاز
+// مرسل)، يُربط داخل AAD v2 ويُفرض تفرده على مستوى التخزين — إعادة الترتيب
+// أو الحذف الخفي تُحدث فجوة/تكراراً يكتشفه العميل، وأي تعديل على الجهاز أو
+// العدّاد يُفشل فك التشفير رياضياً.
+try {
+  db.exec("ALTER TABLE messages ADD COLUMN sender_device TEXT");
+} catch (e) {
+  if (!String(e.message).includes("duplicate column name")) throw e;
+}
+try {
+  db.exec("ALTER TABLE messages ADD COLUMN counter INTEGER");
+} catch (e) {
+  if (!String(e.message).includes("duplicate column name")) throw e;
+}
+// aad_version: 1 = صيغة ما قبل F1 (بلا جهاز/عدّاد)، 2 = AAD v2. العمود لازم
+// كي يفك المستقبل القديم والجديد بنفس الصيغة التي شُفّرت بها الرسالة.
+try {
+  db.exec("ALTER TABLE messages ADD COLUMN aad_version INTEGER DEFAULT 1");
+} catch (e) {
+  if (!String(e.message).includes("duplicate column name")) throw e;
+}
+/**
+ * Backfill F1 — يرقّم الرسائل الموجودة مسبقاً بترتيب (time, id) لكل محادثة
+ * ويسمّي جهازها 'legacy' (جهاز غير معروف؛ رسائل ما قبل الترقيم). aad_version
+ * يبقى 1 لأنها شُفّرت بـAAD v1 فعلاً — تغييره يجعل فكها مستحيلاً.
+ * idempotent: يتخطى أي صف يملك counter، ويبدأ من أعلى رقم موجود في المحادثة
+ * كي لا يصطدم بالفهرس الفريد لو نُفّذت الترقية مرتين أو جزئياً.
+ */
+function backfillMessageSequences() {
+  const pending = db.prepare("SELECT id, conversation_id FROM messages WHERE counter IS NULL ORDER BY conversation_id, time, id").all();
+  if (!pending.length) return 0;
+  const seeded = db.prepare("SELECT conversation_id, MAX(counter) AS mx FROM messages WHERE counter IS NOT NULL GROUP BY conversation_id").all();
+  const perConv = new Map(seeded.map((r) => [r.conversation_id, r.mx || 0]));
+  const upd = db.prepare("UPDATE messages SET sender_device = COALESCE(sender_device, 'legacy'), counter = ?, aad_version = COALESCE(aad_version, 1) WHERE id = ?");
+  let done = 0;
+  db.exec("BEGIN");
+  try {
+    for (const row of pending) {
+      const next = (perConv.get(row.conversation_id) || 0) + 1;
+      perConv.set(row.conversation_id, next);
+      upd.run(next, row.id);
+      done++;
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return done;
+}
+backfillMessageSequences();
+// تفرد الفتحة (محادثة، جهاز، عدّاد): لا يمكن لرسالتين أن تشغلا الموضع نفسه —
+// حتى لو كتب الخادم بنفسه، يفشل INSERT بدل أن يزيح رسالة أخرى بصمت.
+// جزئي كي تبقى الصفوف غير المرقّمة (إن وُجدت) قابلة للقراءة.
+try {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_seq ON messages(conversation_id, sender_device, counter) WHERE sender_device IS NOT NULL AND counter IS NOT NULL");
+} catch (e) {
+  console.error("seq index:", e.message);
+}
 // ttl_seconds (P6 — نمط Signal «Disappearing Messages» الافتراضي): مؤقت متلاشية
 // على مستوى المحادثة كله — الرسائل الجديدة ترثه إن لم تحدد المرسل مدة أطول.
 // 0 = معطّل (الافتراضي؛ المحادثات القائمة تبقى كما هي بلا سلوك مفاجئ).
@@ -291,4 +354,4 @@ try {
   if (!String(e.message).includes("duplicate column name")) throw e;
 }
 
-module.exports = { db, DATA_DIR, UPLOAD_DIR };
+module.exports = { db, DATA_DIR, UPLOAD_DIR, backfillMessageSequences };

@@ -19,6 +19,9 @@ const state = {
   // P6 — ترقيم صفحات التاريخ (نمط Telegram/WhatsApp): مؤشر أقدم صفحة محمّلة
   // وهل هناك مزيد — يتغذّيان من hasMore/oldestId التي يرجعها الخادم.
   _oldestId: null, _hasMore: false, _loadingOlder: false,
+  // F1 — هوية الجهاز (IndexedDB، تُولَّد مرة واحدة) وحالة أرقام التسلسل
+  // (غرس/تصنيف الوارد وإعادة المزامنة عند الفجوات) — انظر web/seq.js.
+  deviceId: null, _seq: null, _lastSeqResync: {},
 };
 
 // ===== P4: مخازن محلية (محفوظات/أرشيف) — E2EE آمنة: النص المفكوك يبقى على الجهاز
@@ -75,15 +78,102 @@ function setMsgStatus(clientId, status) {
 // + nonce). المستلم يتحقق منه عند الفك: نقل الشيفرة إلى محادثة أخرى أو إعادة
 // بثها برسالة أخرى يفشل. الرسائل القديمة بلا nonce تبقى تُفك كما هي (توافق
 // خلفي صريح) لكن أي رسالة تحمل nonce تفشل إن عُدّل سياقها.
+// F1: AAD v2 يضيف الجهاز + العدّاد — إعادة الترتيب أو الحذف الخفي لم تعد
+// صامتة: الموضع صار جزءاً من الوسم التشفيري (انظر web/seq.js).
+async function ensureDeviceId() {
+  if (state.deviceId) return state.deviceId;
+  let id = null;
+  try { id = await idbGet("deviceId"); } catch { id = null; }
+  if (!RasanSeq.isValidDeviceId(id)) {
+    id = RasanSeq.newDeviceId();
+    try { await idbPut("deviceId", id); } catch (e) { console.error("deviceId persist failed:", e); }
+  }
+  state.deviceId = id;
+  return id;
+}
+function seqState() {
+  if (!state._seq) state._seq = RasanSeq.createState();
+  return state._seq;
+}
 async function sealMessage(key, plaintext, { conversationId, type }) {
   const nonce = RasanCrypto.newNonce();
-  const aad = RasanCrypto.messageAad({ conversationId, senderId: state.user.id, type, nonce });
+  const senderDevice = await ensureDeviceId();
+  const counter = RasanSeq.nextSendCounter(seqState(), conversationId, senderDevice);
+  const aad = RasanCrypto.messageAadV2({ conversationId, senderId: state.user.id, senderDevice, type, nonce, counter });
   const sealed = await RasanCrypto.encrypt(key, plaintext, aad);
-  return { ...sealed, nonce };
+  // العدّاد يُحجز فوراً: رسالتان متتاليتان لا تأخذان الرقم نفسه حتى لو
+  // بقيت الأولى في الطابور (وإلا صار الإرسال المتأخر تصادماً على الخادم).
+  RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
+  return { ...sealed, nonce, senderDevice, counter, aadVersion: 2 };
 }
-const messageAadFor = (m) => (m.nonce
-  ? RasanCrypto.messageAad({ conversationId: m.conversationId || state.activeConv?.id, senderId: m.senderId, type: m.type, nonce: m.nonce })
-  : undefined);
+// يبني AAD الرسالة بحسب الصيغة التي شُفّرت بها فعلاً: v2 للرسائل التي تحمل
+// جهازاً وعدّاداً (aadVersion = 2)، وv1 للصفوف القديمة (aad_version = 1) —
+// الفك بصيغة خاطئة يفشل، لذا الاختيار هنا أمني لا تجميلي.
+const messageAadFor = (m) => {
+  if (!m?.nonce) return undefined;
+  const conversationId = m.conversationId || state.activeConv?.id;
+  if ((m.aadVersion === 2 || m.aad_version === 2) && m.senderDevice && RasanSeq.isValidCounter(m.counter)) {
+    return RasanCrypto.messageAadV2({ conversationId, senderId: m.senderId, senderDevice: m.senderDevice, type: m.type, nonce: m.nonce, counter: m.counter });
+  }
+  return RasanCrypto.messageAad({ conversationId, senderId: m.senderId, type: m.type, nonce: m.nonce });
+};
+// تصنيف وارد بحسب التسلسل: new / dup / gap / legacy.
+// dup = إعادة بث رسالة شوهدت (تُهمل)، gap = أرقام مفقودة قبله (حذف خفي أو
+// إعادة ترتيب) → إشعار + إعادة جلب حتى يعود العرض مطابقاً للخادم.
+function noteSeqOnReceive(msg) {
+  if (!msg.senderDevice || !RasanSeq.isValidCounter(msg.counter)) return "legacy";
+  const res = RasanSeq.noteReceived(seqState(), {
+    conversationId: msg.conversationId, senderId: msg.senderId,
+    senderDevice: msg.senderDevice, counter: msg.counter,
+  });
+  // أساس جديد (new) = المحادثة تتدفق طبيعياً ⇒ صفّر عدّاد محاولات المزامنة
+  if (res.status === "new" && state._seqResync) delete state._seqResync[msg.conversationId];
+  if (res.status === "gap") {
+    const conv = state.convs.find(c => c.id === msg.conversationId);
+    if (conv) conv._seqGap = (conv._seqGap || 0) + res.missing;
+    showToast(`${t("seqGapToast")} (${res.missing})`, "error");
+    resyncActiveConversation(msg.conversationId);
+  }
+  return res.status;
+}
+// حرس ضد الحلقة: 3 محاولات كحد أقصى لكل محادثة داخل نافذة دقيقة، ثم رسالة
+// واضحة وتوقّف — لا إعادة جلب لا نهائية. العودة إلى التدفّق الطبيعي (رسالة
+// بترقيم متصل) تصفّر العدّاد، وكذلك انقضاء النافذة.
+const MAX_SEQ_RESYNC_ATTEMPTS = 3;
+const SEQ_RESYNC_WINDOW_MS = 60 * 1000;
+function resyncActiveConversation(conversationId, opts = {}) {
+  if (state.activeConv?.id !== conversationId) return false;
+  const now = Date.now();
+  state._lastSeqResync = state._lastSeqResync || {};
+  state._seqResync = state._seqResync || {};
+  let rec = state._seqResync[conversationId];
+  if (!rec || now - rec.since > SEQ_RESYNC_WINDOW_MS) {
+    rec = state._seqResync[conversationId] = { n: 0, since: now };
+  }
+  // خنق زمني (5ث) لمنع تكرار الجلب من عدة رسائل متتابعة — يتجاوزه bad_counter فقط
+  if (!opts.force && now - (state._lastSeqResync[conversationId] || 0) < 5000) return false;
+  if (rec.n >= MAX_SEQ_RESYNC_ATTEMPTS) {
+    showToast(t("seqResyncFailedToast"), "error");
+    return false;
+  }
+  rec.n += 1;
+  state._lastSeqResync[conversationId] = now;
+  openConversation(state.activeConv).catch((e) => console.error("seq resync failed:", e));
+  return true;
+}
+// بذر العدّادات من التاريخ: أعلى عدّاد إرسال لهذا الجهاز (استئناف بعد إعادة
+// تحميل الصفحة) وأعلى عدّاد استقبال لكل (مرسل، جهاز) — بلا تقارير فجوات ماضية.
+function seedSeqFromHistory(messages) {
+  if (!Array.isArray(messages) || !messages.length) return;
+  const st = seqState();
+  for (const m of messages) {
+    if (!m?.senderDevice || !RasanSeq.isValidCounter(m.counter)) continue;
+    RasanSeq.seedReceived(st, { conversationId: m.conversationId, senderId: m.senderId, senderDevice: m.senderDevice, counter: m.counter });
+    if (m.senderId === state.user?.id && m.senderDevice === state.deviceId) {
+      RasanSeq.setSendCounter(st, m.conversationId, m.senderDevice, m.counter);
+    }
+  }
+}
 // كاشف تكرار العرض: نفس (محادثة، مرسل، nonce) = نفس الرسالة بالضبط
 function claimNonce(m) {
   if (!m?.nonce) return true;
@@ -393,6 +483,9 @@ async function connectSocket() {
       if (idx >= 0) { state.outbox.splice(idx, 1); saveOutbox(); }
     }
     if (!claimNonce(msg)) return; // نفس الرسالة أُعيد بثّها — لا نعرضها مرتين
+    // F1: تصنيف التسلسل قبل العرض — إعادة بث (dup) تُهمل، فجوة (gap) تُنبّه
+    // وتُعيد جلب المحادثة حتى لا يبقى العرض ناقصاً بلا إشعار (حذف خفي).
+    if (noteSeqOnReceive(msg) === "dup") return;
     if (state.activeConv && msg.conversationId === state.activeConv.id) {
       if (msg.type === "file") {
         const text = await decryptMessage(msg);
@@ -445,10 +538,16 @@ async function connectSocket() {
     if (existed) { state.convs = state.convs.filter(c => c.id !== conversationId); renderList(); }
     if (state.activeConv?.id === conversationId) $("back").click(); // المحادثة ماتت — عُد للقائمة
   });
-  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at, nonce, senderId, conversationId, type }) => {
+  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at, nonce, senderId, conversationId, type, senderDevice, counter, aadVersion }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (!el || !state.activeKey) return;
-    const aad = nonce ? RasanCrypto.messageAad({ conversationId: conversationId || state.activeConv?.id, senderId, type, nonce }) : undefined;
+    const conversationId_ = conversationId || state.activeConv?.id;
+    // نفس اختيار الصيغة المستخدم عند التسجيل: v2 إن حمل الصف جهازاً وعدّاداً
+    const aad = nonce
+      ? ((aadVersion === 2 && senderDevice && RasanSeq.isValidCounter(counter))
+        ? RasanCrypto.messageAadV2({ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter })
+        : RasanCrypto.messageAad({ conversationId: conversationId_, senderId, type, nonce }))
+      : undefined;
     try {
       const text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv, aad);
       const span = el.querySelector(".text");
@@ -523,7 +622,7 @@ async function connectSocket() {
     if (state.activeConv?.id === conversationId) state.activeConv.mls_enabled = enabled ? 1 : 0;
     showToast(enabled ? t("mlsEnabledToast") : t("mlsDisabledToast"), "info");
   });
-  state.socket.on("message:rejected", async ({ reason, expected, got }) => {
+  state.socket.on("message:rejected", async ({ reason, expected, got, conversationId: rejConvId }) => {
     if (reason === "key_version_mismatch") {
       try {
         const payload = await api(`/api/conversations/${state.activeConv.id}/group-key`);
@@ -543,6 +642,18 @@ async function connectSocket() {
       showToast(t("replyInvalidToast"), "error");
       state.replyTo = null;
       updateReplyBar();
+    } else if (reason === "bad_counter") {
+      // F1: تصادم ترقيم (جهاز أُعيد تهيئته أو نسخة قديمة أرسلت قبلاً).
+      // لا نعيد التشفير أعمى بعدّاد مجهول: نصفّر حالة التسلسل، نُسقط ما لم
+      // يُؤكَّد بعد من الطابور لهذه المحادثة، ونعيد جلب التاريخ — البذر من
+      // الصفوف الحقيقية يعيد ضبط العدّاد على نقطة الخادم الصحيحة.
+      state._seq = RasanSeq.createState();
+      state.outbox = state.outbox.filter((o) => o.conversationId !== rejConvId);
+      saveOutbox();
+      showToast(t("seqResyncToast"), "error");
+      // إعادة المزامنة تمرّ عبر الحرس نفسه — bad_counter يتجاوز الخنق الزمني
+      // فقط، ولا يتجاوز سقف المحاولات (3) فلا حلقة.
+      if (rejConvId) resyncActiveConversation(rejConvId, { force: true });
     }
   });
 
@@ -823,6 +934,10 @@ async function openConversation(conv) {
   state._oldestId = msgsResp.oldestId ?? (msgsResp.messages[0]?.id ?? null);
   state._hasMore = !!msgsResp.hasMore;
   updateLoadOlder();
+  // F1: بذر العدّادات من الواقع أولاً — أعلى أرقام موجودة فعلاً على الخادم
+  // (استئناف آمن بعد إعادة تحميل أو بعد رفض bad_counter) قبل رسم أي رسالة
+  await ensureDeviceId();
+  seedSeqFromHistory(msgsResp.messages);
   for (const m of msgsResp.messages) {
     if (m.type === "file") {
       const text = await decryptMessage(m);
@@ -857,6 +972,7 @@ async function loadOlder() {
   try {
     const resp = await api(`/api/conversations/${conv.id}/messages?before=${state._oldestId}&limit=50`);
     if (state.activeConv?.id !== conv.id) return; // بدّل المحادثة أثناء الجلب
+    seedSeqFromHistory(resp.messages); // F1: صفحات أقدم قد تحمل أجهزة لم نرها بعد
     const box = $("messages");
     const prevHeight = box.scrollHeight;
     for (const m of resp.messages) {
@@ -1263,9 +1379,9 @@ $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("msg-input").value.trim();
   if (!text || !state.activeKey || !state.activeConv) return;
-  const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, text, { conversationId: state.activeConv.id, type: "text" });
+  const sealed = await sealMessage(state.activeKey, text, { conversationId: state.activeConv.id, type: "text" });
   sendOrQueue({
-    conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "text", ephemeral_ttl: 0,
+    ...sealed, conversationId: state.activeConv.id, type: "text", ephemeral_ttl: 0,
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
     replyTo: state.replyTo?.id ?? null, // مرجع المعرف فقط — النص المقتبس محلي/مشفر
   }, { preview: text, pendingRender: true });
@@ -1306,9 +1422,9 @@ $("loc-btn")?.addEventListener("click", () => {
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
       const loc = { lat: +pos.coords.latitude.toFixed(6), lng: +pos.coords.longitude.toFixed(6) };
-      const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, JSON.stringify(loc), { conversationId: state.activeConv.id, type: "location" });
+      const sealed = await sealMessage(state.activeKey, JSON.stringify(loc), { conversationId: state.activeConv.id, type: "location" });
       sendOrQueue({
-        conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "location", ephemeral_ttl: 0,
+        ...sealed, conversationId: state.activeConv.id, type: "location", ephemeral_ttl: 0,
         key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
       }, { preview: `📍 ${loc.lat}, ${loc.lng}`, pendingRender: true });
     },
@@ -1346,9 +1462,9 @@ $("poll-form")?.addEventListener("submit", async (e) => {
   const question = $("poll-question").value.trim();
   const options = [...$("poll-options").children].map((i) => i.value.trim()).filter(Boolean);
   if (!question || options.length < 2) return showToast(t("pollNeedsMore"), "error");
-  const { ciphertext, iv, nonce } = await sealMessage(state.activeKey, JSON.stringify({ kind: "poll", question, options }), { conversationId: state.activeConv.id, type: "poll" });
+  const sealed = await sealMessage(state.activeKey, JSON.stringify({ kind: "poll", question, options }), { conversationId: state.activeConv.id, type: "poll" });
   sendOrQueue({
-    conversationId: state.activeConv.id, ciphertext, iv, nonce, type: "poll", ephemeral_ttl: 0,
+    ...sealed, conversationId: state.activeConv.id, type: "poll", ephemeral_ttl: 0,
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
   }, { preview: `📊 ${question}`, pendingRender: true });
   closeModal("poll-modal");
@@ -1504,9 +1620,9 @@ async function uploadAndSendAttachment(buf, meta, label) {
     $("upload-progress").style.width = "95%";
 
     const fullMeta = { ...meta, attachmentId, fileIv };
-    const { ciphertext: msgCt, iv: msgIv, nonce: msgNonce } = await sealMessage(state.activeKey, JSON.stringify(fullMeta), { conversationId: state.activeConv.id, type: "file" });
+    const sealed = await sealMessage(state.activeKey, JSON.stringify(fullMeta), { conversationId: state.activeConv.id, type: "file" });
     sendOrQueue({
-      conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, nonce: msgNonce,
+      ...sealed, conversationId: state.activeConv.id,
       type: "file", attachmentId,
       key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
     }, { preview: meta.kind === "voice" ? "🎤 مذكرة صوتية" : "📎 ملف", pendingRender: true });

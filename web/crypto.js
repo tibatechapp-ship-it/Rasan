@@ -52,6 +52,13 @@ window.RasanCrypto = (() => {
   function messageAad({ conversationId, senderId, type, nonce }) {
     return `rasan-v1|conv:${conversationId}|from:${senderId}|type:${type || "text"}|nonce:${nonce}`;
   }
+  // AAD v2 (F1 — T11): يضيف الجهاز + العدّاد إلى الربط. مقارنة بـv1، أي محاولة
+  // لنقل الرسالة إلى موضع آخر (عدّاد مختلف) أو انتحال جهاز آخر تُفشل وسم
+  // AES-GCM — أي أن إعادة الترتيب/الحذف الخفي تصبح خطأً تشفيرياً لا مجرد شك.
+  // v1 يبقى مدعوماً للصفوف القديمة (aad_version = 1) بلا أي تغيير.
+  function messageAadV2({ conversationId, senderId, senderDevice, type, nonce, counter }) {
+    return `rasan-v2|conv:${conversationId}|from:${senderId}|device:${senderDevice}|type:${type || "text"}|nonce:${nonce}|counter:${counter}`;
+  }
 
   // Random AES-256 key for groups
   async function generateGroupKey() {
@@ -114,7 +121,7 @@ window.RasanCrypto = (() => {
   }
 
   return {
-    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad,
+    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad, messageAadV2,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     encryptFile, decryptFile,
