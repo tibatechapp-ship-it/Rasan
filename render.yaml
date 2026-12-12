@@ -38,6 +38,13 @@ services:
         generateValue: true
       - key: DATA_DIR
         value: /opt/render/project/src/data
+      # CORS/Socket.IO origin — set to your deployed HTTPS origin (e.g. https://rasan-server.onrender.com).
+      - key: ORIGIN
+        sync: false
+      # Optional: server reads ORIGIN for Socket.IO CORS. Keep same HTTPS origin if set separately.
+      - key: IO_ORIGIN
+        sync: false
+      # RASAN_AGENTX_ENABLED intentionally NOT set (default OFF). Do not enable in production beta.
       # FCM push credentials — set ONE of these at blueprint apply time (Render
       # prompts for sync:false values). server/push.js prefers
       # FCM_SERVICE_ACCOUNT_JSON (the whole service-account JSON as one env
