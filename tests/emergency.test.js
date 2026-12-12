@@ -60,7 +60,7 @@ describe('offline outbox + delivery ack contract (server.js)', () => {
   const server = read('server/server.js');
 
   it('accepts a clientId (≤64 chars) on messages and echoes it back', () => {
-    expect(server).toMatch(/attachmentId,\s*clientId\s*\}/);
+    expect(server).toMatch(/attachmentId,\s*clientId[\s\S]*?\}/);
     expect(server).toMatch(/clientId\.length <= 64/);
     expect(server).toMatch(/emit\("message:ack",\s*\{\s*clientId:\s*msg\.clientId,\s*id:\s*msg\.id,\s*time\s*\}\)/);
   });

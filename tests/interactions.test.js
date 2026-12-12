@@ -221,9 +221,9 @@ describe('الردود (Replies) — مرجع معرّف فقط، النص ال�
     expect(src).toMatch(/!target \|\| target\.conversation_id !== conversationId \|\| target\.deleted/);
     expect(src).toMatch(/reason: "reply_invalid"/);
     // يُخزَّن في INSERT ويُبث ويُجلب
-    // AAD: nonce رُكن إضافي في INSERT نفسه (قيد فريد على المحادثة+المرسل+nonce)
-    expect(src).toMatch(/attachment_id, reply_to_id, nonce, sender_device, counter, aad_version\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
-    expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo, senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion: hasSeq \? 2 : 1 \}/);
+    // AAD: nonce + seq (F1) + ratchet (F2) في INSERT نفسه
+    expect(src).toMatch(/attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
+    expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo, senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion/);
     expect(src).toMatch(/m\.reply_to_id AS replyTo/);
   });
 

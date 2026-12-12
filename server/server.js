@@ -159,7 +159,7 @@ io.on("connection", (socket) => {
 
   socket.on("message", (payload) => {
     if (!checkSocketRate(socket)) return;
-    const { conversationId, ciphertext, iv, nonce, type, ephemeral_ttl, key_version, attachmentId, clientId } = payload || {};
+    const { conversationId, ciphertext, iv, nonce, type, ephemeral_ttl, key_version, attachmentId, clientId, ratchetPub, msgNum, pn, x3dhHdr } = payload || {};
     if (!conversationId || !ciphertext || !iv) return;
     // nonce (إصلاح مراجعة E2EE): 32 حرفاً hex يربطه العميل كـAAD. إن أُرسل
     // فيجب أن يكون سليماً — قيمة مشوّهة تعني عميلاً معطوباً لا رسالة تُقبل.
@@ -178,6 +178,31 @@ io.on("connection", (socket) => {
     if (hasSeq && (typeof seqDevice !== "string" || !/^d[0-9a-f]{16,62}$/.test(seqDevice) || !Number.isInteger(seqCounter) || seqCounter < 1 || seqCounter > 4294967295)) {
       socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
       return;
+    }
+    // F2 (T3: forward secrecy): رأس الـratchet. ratchetPub = مفتاح ECDH علني
+    // (raw P-256 = 44 حرف base64) لسلسلة المرسل، msgNum = رقم الرسالة داخل
+    // السلسلة. إعادة استخدام msgNum تعني إعادة استخدام مفتاح رسالة (كسر FS
+    // ونفس المفتاح لرسالتين) — لذلك يُرفض صراحةً ولا يُقبل إلا مع seq كامل
+    // (الجهاز هو حدّ السلسلة). pn = طول السلسلة السابقة، x3dhHdr = رأس
+    // المصافحة (مفاتيح علنية فقط) يُبثّ حتى يبني الطرف الآخر نفس الجلسة.
+    const hasRatchet = ratchetPub != null || msgNum != null || pn != null || x3dhHdr != null;
+    if (hasRatchet) {
+      if (!hasSeq) {
+        socket.emit("message:rejected", { conversationId, reason: "ratchet_requires_device" });
+        return;
+      }
+      if (typeof ratchetPub !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(ratchetPub) || !Number.isInteger(msgNum) || msgNum < 0 || msgNum > 4294967295) {
+        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet", expected: null, got: Number.isInteger(msgNum) ? msgNum : null });
+        return;
+      }
+      if (pn != null && (!Number.isInteger(pn) || pn < 0 || pn > 4294967295)) {
+        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet_pn" });
+        return;
+      }
+      if (x3dhHdr != null && (typeof x3dhHdr !== "string" || x3dhHdr.length > 4096)) {
+        socket.emit("message:rejected", { conversationId, reason: "bad_x3dh_hdr" });
+        return;
+      }
     }
 
     const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(conversationId, uid);
@@ -261,14 +286,30 @@ io.on("connection", (socket) => {
         return;
       }
     }
+    // F2: فتحة msgNum مشغولة — نفس الرسالة (نفس nonce) تُقرّ بالصف الأصلي،
+    // وأي إعادة استخدام أخرى لرقم رسالة تُرفض: لا يُسمح بسلسلتين متشعبتين
+    // من نفس الجهاز (يكسر ترتيب/سرية المفاتيح).
+    if (hasRatchet) {
+      const rslot = db.prepare("SELECT id, time, sender_id, nonce FROM messages WHERE conversation_id = ? AND sender_device = ? AND msg_num = ?").get(conversationId, seqDevice, msgNum);
+      if (rslot) {
+        if (rslot.sender_id === uid && nonce && rslot.nonce === nonce && typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
+          socket.emit("message:ack", { clientId, id: rslot.id, time: rslot.time, duplicate: true });
+        } else {
+          const mx = db.prepare("SELECT MAX(msg_num) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
+          socket.emit("message:rejected", { conversationId, reason: "bad_msg_num", expected: (mx?.mx ?? -1) + 1, got: msgNum });
+        }
+        return;
+      }
+    }
     // المؤقت الفعّال (P6 — نمط Signal): مدة المرسل الصريحة (>0) تتفوق، وإلا
     // ترث الرسالة مؤقت المحادثة الافتراضي (conv.ttl_seconds) — فمثلاً محادثة
     // ضبطت على «يوم» تجعل كل رسالة جديدة تختفي بعد يوم دون فعل من المرسل.
     const senderTtl = Number.isInteger(ephemeral_ttl) && ephemeral_ttl > 0 ? ephemeral_ttl : 0;
     const effTtl = senderTtl || (Number.isInteger(conv.ttl_seconds) && conv.ttl_seconds > 0 ? conv.ttl_seconds : 0);
+    const aadVersion = hasRatchet ? 3 : hasSeq ? 2 : 1;
     let info;
     try {
-      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, hasSeq ? 2 : 1);
+      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
     } catch (e) {
       // إعادة إرسال نفس nonce (إعادة محاولة بعد انقطاع): الصف موجود — أرسل
       // إقراراً بالصف الأصلي بدل رسالة مكررة. أي خطأ آخر يُرفع كما هو.
@@ -279,7 +320,7 @@ io.on("connection", (socket) => {
       }
       return;
     }
-    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion: hasSeq ? 2 : 1 };
+    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion, ratchetPub: hasRatchet ? ratchetPub : null, msgNum: hasRatchet ? msgNum : null, pn: hasRatchet && pn != null ? pn : null, x3dhHdr: hasRatchet && x3dhHdr != null ? x3dhHdr : null };
     // clientId: معرّف يوضعه العميل لرسائل طابور الأوفلاين (≤ 64 حرفاً) — يمرّ
     // مع البث كي يستبدل العميل نسخته المتفائلة بالنسخة الرسمية دون تكرار.
     if (typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
@@ -337,14 +378,37 @@ io.on("connection", (socket) => {
     io.to("conv:" + row.conversation_id).emit("message:deleted", { id: messageId });
   });
 
-  socket.on("message:edit", ({ messageId, ciphertext, iv }) => {
+  socket.on("message:edit", ({ messageId, ciphertext, iv, nonce, ratchetPub, msgNum, pn }) => {
     if (!Number.isInteger(messageId) || !ciphertext || !iv) return;
-    const row = db.prepare("SELECT conversation_id, sender_id, type, nonce, sender_device, counter, aad_version FROM messages WHERE id = ?").get(messageId);
+    const row = db.prepare("SELECT conversation_id, sender_id, type, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn FROM messages WHERE id = ?").get(messageId);
     if (!row || row.sender_id !== uid) { socket.emit("message:rejected", { reason: "not_owner" }); return; }
     if (row.type === "file") { socket.emit("message:rejected", { reason: "cannot_edit_file" }); return; }
     const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(row.conversation_id, uid);
     if (!m) return;
     const now = Date.now();
+    // F2: رسالة ratchet لا يمكن إعادة تشفيرها بمفتاحها القديم (مفتاح الرسالة
+    // حُذف بعد أول فك/تشفير — هذا هو معنى forward secrecy). لذلك التعديل على
+    // رسالة aad_version=3 يجب أن يحمل رأس ratchet جديداً (مفتاح رسالة جديد
+    // ضمن نفس السلسلة) وإلا يُرفض صراحةً — لا نُعيد استخدام مفتاح مستهلك.
+    if ((row.aad_version || 1) >= 3) {
+      if (typeof ratchetPub !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(ratchetPub) || !Number.isInteger(msgNum) || msgNum < 0 || msgNum > 4294967295 || typeof nonce !== "string" || !/^[0-9a-f]{32}$/.test(nonce)) {
+        socket.emit("message:rejected", { conversationId: row.conversation_id, reason: "edit_requires_ratchet_headers" });
+        return;
+      }
+      const clash = db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND sender_device = ? AND msg_num = ? AND id != ?").get(row.conversation_id, row.sender_device, msgNum, messageId);
+      if (clash) {
+        socket.emit("message:rejected", { conversationId: row.conversation_id, reason: "bad_msg_num", expected: null, got: msgNum });
+        return;
+      }
+      const clashNonce = db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND sender_id = ? AND nonce = ? AND id != ?").get(row.conversation_id, uid, nonce, messageId);
+      if (clashNonce) {
+        socket.emit("message:rejected", { conversationId: row.conversation_id, reason: "bad_nonce" });
+        return;
+      }
+      db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ?, nonce = ?, ratchet_pub = ?, msg_num = ?, pn = ? WHERE id = ?").run(ciphertext, iv, now, nonce, ratchetPub, msgNum, Number.isInteger(pn) && pn >= 0 ? pn : row.pn, messageId);
+      io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: 3, ratchetPub, msgNum, pn: Number.isInteger(pn) && pn >= 0 ? pn : row.pn });
+      return;
+    }
     db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?").run(ciphertext, iv, now, messageId);
     // nonce/senderId/type/conversationId تُرسل مع التعديل كي يبني المستقبل نفس AAD
     // F1: senderDevice/counter/aadVersion أيضاً — بدونهما يفشل فك AAD v2 بعد التعديل
@@ -547,7 +611,7 @@ app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   const before = Number(req.query.before);
   const whereBefore = Number.isInteger(before) && before > 0 ? "AND m.id < ?" : "";
   const params = Number.isInteger(before) && before > 0 ? [req.params.id, before] : [req.params.id];
-  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
+  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion, m.ratchet_pub AS ratchetPub, m.msg_num AS msgNum, m.pn, m.x3dh_hdr AS x3dhHdr FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
   // has_more + oldestId: يعرف العميل هل يعرض زر «الأقدم» ومؤشر النداء التالي —
   // بدون عدّ إضافي: امتلاء الصفحة = غالباً المزيد (تقريب مقبول لأرشيف المحادثات)
   // وأدق من ذلك: قبلتّ إذا كانت أعلى الصفحة ليست أقدم رسالة في المحادثة.
@@ -556,6 +620,94 @@ app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   // تفاعلات الرسائل (P4) وأصوات الاستطلاعات (P5) مجمّعة لصفحة الرسائل الحالية —
   // ميتاداتا فقط بلا محتوى
   res.json({ messages: interactions.attachPollVotes(interactions.attachReactions(rows)), hasMore, oldestId: oldest });
+});
+
+// ===== F2: بندلات مفاتيح X3DH =====
+// الخادم يوزّع مفاتيح علنية فقط (نمط Signal): لا يرى أي مفتاح خاص ولا أي نص.
+// البندل لكل (مستخدم، جهاز): IK_dh + IK_sign + SPK موقّع. مفاتيح OPK تُسلَّم
+// مرة واحدة ثم تُحذف ذرياً داخل معاملة (إعادة استخدامها يُضعف X3DH).
+const DEVICE_RE = /^d[0-9a-f]{16,62}$/;
+const B64_32_RE = /^[A-Za-z0-9+/]{43}=$/; // raw P-256 public key = 32 bytes
+const B64_SIG_RE = /^[A-Za-z0-9+/]{86}==$/; // raw ECDSA P-256 r||s = 64 bytes
+// مفتاح توقيع عام بصيغة raw: P-256 غير مضغوط = 65 بايت (88 محرفاً + ==)،
+// ومضغوط = 33 بايت (44 محرفاً + =) — نقبل الشكلين حتى لا نكسر عملاء مختلفين.
+const B64_PUB_RE = /^[A-Za-z0-9+/]{86}==$|^[A-Za-z0-9+/]{43}=$/;
+const OPK_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+app.post("/api/prekeys", authRequired, (req, res) => {
+  const { device, ikDh, ikSign, spkId, spkPub, spkSig, oneTime } = req.body || {};
+  if (typeof device !== "string" || !DEVICE_RE.test(device)) return res.status(400).json({ error: "bad device" });
+  if (typeof ikDh !== "string" || !B64_32_RE.test(ikDh)) return res.status(400).json({ error: "bad ikDh" });
+  if (typeof spkPub !== "string" || !B64_32_RE.test(spkPub)) return res.status(400).json({ error: "bad spkPub" });
+  if (typeof spkId !== "string" || !OPK_ID_RE.test(spkId)) return res.status(400).json({ error: "bad spkId" });
+  // ikSign/spkSig اختياريان للتوافق، لكن أي قيمة تُرسل تُتحقق صراحةً.
+  if (ikSign != null && (typeof ikSign !== "string" || !B64_PUB_RE.test(ikSign))) return res.status(400).json({ error: "bad ikSign" });
+  if (spkSig != null && (typeof spkSig !== "string" || !B64_SIG_RE.test(spkSig))) return res.status(400).json({ error: "bad spkSig" });
+  const otks = Array.isArray(oneTime) ? oneTime : [];
+  if (otks.length > 200) return res.status(400).json({ error: "too many one-time keys" });
+  for (const o of otks) {
+    if (!o || typeof o.id !== "string" || !OPK_ID_RE.test(o.id) || typeof o.publicKey !== "string" || !B64_32_RE.test(o.publicKey)) {
+      return res.status(400).json({ error: "bad one-time key" });
+    }
+  }
+  const now = Date.now();
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    db.prepare(`INSERT INTO prekey_bundles (user_id, device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, device) DO UPDATE SET ik_dh=excluded.ik_dh, ik_sign=excluded.ik_sign, spk_id=excluded.spk_id, spk_pub=excluded.spk_pub, spk_sig=excluded.spk_sig, updated_at=excluded.updated_at`).run(req.user.id, device, ikDh, ikSign || null, spkId, spkPub, spkSig || null, now);
+    const ins = db.prepare("INSERT OR IGNORE INTO prekey_one_time (user_id, id, public_key, created_at) VALUES (?, ?, ?, ?)");
+    for (const o of otks) ins.run(req.user.id, o.id, o.publicKey, now);
+    // سقف تخزين: 400 مفتاح لكل مستخدم — الأقدم يُحذف (العميل يعيد التعبئة).
+    db.prepare("DELETE FROM prekey_one_time WHERE user_id = ? AND id IN (SELECT id FROM prekey_one_time WHERE user_id = ? ORDER BY created_at ASC LIMIT MAX(0, (SELECT COUNT(*) FROM prekey_one_time WHERE user_id = ?) - 400))").run(req.user.id, req.user.id, req.user.id);
+    db.exec("COMMIT");
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw e;
+  }
+  const count = db.prepare("SELECT COUNT(*) AS n FROM prekey_one_time WHERE user_id = ?").get(req.user.id).n;
+  res.json({ ok: true, oneTimeKeys: count });
+});
+
+// حالة بندلي (قبل :username كي لا يلتقطه الموجّه العام).
+app.get("/api/prekeys/me", authRequired, (req, res) => {
+  const n = db.prepare("SELECT COUNT(*) AS n FROM prekey_one_time WHERE user_id = ?").get(req.user.id).n;
+  const bundles = db.prepare("SELECT device, spk_id, updated_at FROM prekey_bundles WHERE user_id = ?").all(req.user.id);
+  res.json({ oneTimeKeys: n, bundles });
+});
+
+// لقطة عن بندل مستخدم: هل الجهاز منشور وكم مفتاح لمرة واحدة بقي؟
+app.get("/api/prekeys/:username", authRequired, (req, res) => {
+  const u = db.prepare("SELECT id, username FROM users WHERE username = ?").get(req.params.username);
+  if (!u) return res.status(404).json({ error: "user not found" });
+  const bundles = db.prepare("SELECT device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, updated_at FROM prekey_bundles WHERE user_id = ? ORDER BY updated_at DESC").all(u.id);
+  if (!bundles.length) return res.status(404).json({ error: "no_prekey_bundle" });
+  // استهلاك OPK ذرياً: نختار الأقدم ونحذفه في نفس المعاملة قبل إرجاعه، فلا
+  // يمكن لطالبين الحصول على نفس المفتاح أبداً. لا مفاتيح متاحة = SPK فقط.
+  let opk = null;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const row = db.prepare("SELECT id, public_key FROM prekey_one_time WHERE user_id = ? ORDER BY created_at ASC LIMIT 1").get(u.id);
+    if (row) {
+      db.prepare("DELETE FROM prekey_one_time WHERE user_id = ? AND id = ?").run(u.id, row.id);
+      opk = { id: row.id, publicKey: row.public_key };
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw e;
+  }
+  const b = bundles[0];
+  res.json({
+    username: u.username,
+    device: b.device,
+    ikDh: b.ik_dh,
+    ikSign: b.ik_sign,
+    spkId: b.spk_id,
+    spkPub: b.spk_pub,
+    spkSig: b.spk_sig,
+    oneTime: opk,
+    devices: bundles.map((x) => x.device),
+  });
 });
 
 // ===== Group key =====

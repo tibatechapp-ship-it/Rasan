@@ -50,7 +50,7 @@
 
 ## الميزات
 
-- ✅ E2EE (ECDH P-256 + AES-GCM + TOFU identity + AAD anti-replay حقيقي لكل رسالة عبر nonce مربوط بمحادثة/مرسل/نوع + كاشف تكرار في العميل والخادم)
+- ✅ E2EE (X3DH + Double Ratchet فوق ECDH P-256 + AES-GCM، TOFU identity، AAD anti-replay/anti-reorder binding: v3 ratchet + v2 seq + v1 fallback) — forward secrecy ✅ (T3 CLOSED)
 - ✅ تحقق من الهوية (TOFU + أرقام أمان + QR) — vendored qrcode-generator (MIT, ~20KB)
 - ✅ بدون رقم هاتف (اسم مستخدم)
 - ✅ قنوات بث (50K) + مجموعات (50K)
