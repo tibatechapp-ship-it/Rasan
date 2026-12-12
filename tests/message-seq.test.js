@@ -396,8 +396,8 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   });
 
   it('الخادم: الإدراج والبث والحذف/التعديل والتاريخ كلها تحمل التسلسل', () => {
-    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*sender_device, counter, aad_version\)/);
-    expect(serverSrc).toMatch(/senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion: hasSeq \? 2 : 1/);
+    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*sender_device, counter, aad_version/);
+    expect(serverSrc).toMatch(/senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion/);
     // البث يحمل الرقم → المستقبل يصنّف قبل العرض
     expect(serverSrc).toMatch(/io\.to\("conv:" \+ conversationId\)\.emit\("message", msg\)/);
     // تعديل: يعيد الجهاز والعدّاد كي يبني المستقبل نفس AAD v2
@@ -407,7 +407,7 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   });
 
   it('الخادم: الرسائل القديمة (بلا seq) تبقى تُقبل بـaad_version = 1', () => {
-    expect(serverSrc).toMatch(/hasSeq \? seqDevice : null, hasSeq \? seqCounter : null, hasSeq \? 2 : 1/);
+    expect(serverSrc).toMatch(/const aadVersion = hasRatchet \? 3 : hasSeq \? 2 : 1;/);
     expect(dbSrc).toMatch(/ADD COLUMN aad_version INTEGER DEFAULT 1/);
   });
 

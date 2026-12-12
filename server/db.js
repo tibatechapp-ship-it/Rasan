@@ -187,6 +187,36 @@ CREATE TABLE IF NOT EXISTS ai_audit (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ai_audit_user ON ai_audit(user_id, created_at);
+-- ==== F2: مفاتيح ما قبل الجلسة (X3DH) ====
+-- بندل قصير العمر لكل (مستخدم، جهاز): مفتاح هوية DH + مفتاح توقيع + مفتاح
+-- مُوقَّت موقّع (SPK). كل المواد علنية بطبيعتها (كخادم Signal) — الخادم يوزّع
+-- فقط، ولا يرى أي مفتاح خاص ولا أي نص.
+CREATE TABLE IF NOT EXISTS prekey_bundles (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device TEXT NOT NULL,
+  ik_dh TEXT NOT NULL,
+  ik_sign TEXT,
+  spk_id TEXT NOT NULL,
+  spk_pub TEXT NOT NULL,
+  spk_sig TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, device)
+);
+-- مفاتيح لمرة واحدة (OPK): تُسلَّم مرة واحدة ثم تُحذف ذرياً — إعادة استخدامها
+-- تُضعف X3DH، لذا الحذف جزء من العقد لا تنظيف لاحق.
+CREATE TABLE IF NOT EXISTS prekey_one_time (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+-- تعطيل/تفعيل الـratchet لكل محادثة (المجموعات تبقى على مفتاحها الجماعي/MLS).
+CREATE TABLE IF NOT EXISTS conversation_ratchet (
+  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  since INTEGER
+);
 `);
 
 // تنظيف تلقائي لتفاعلات الرسائل وأصوات الاستطلاعات عند حذفها — يعمل على كل
@@ -352,6 +382,37 @@ try {
   db.exec("ALTER TABLE conversations ADD COLUMN mls_enabled INTEGER DEFAULT 0");
 } catch (e) {
   if (!String(e.message).includes("duplicate column name")) throw e;
+}
+
+// ==== F2: أعمدة الـratchet (T3: forward secrecy) ====
+// ratchet_pub: مفتاح ratchet العلني للمرسل في هذه الرسالة (يربط AAD v3 بالسلسلة).
+// msg_num: رقم الرسالة داخل سلسلة الـratchet — إعادة استخدامه = إعادة استخدام
+// مفتاح رسالة، لذا يُفرض تفرده في التخزين لا في التطبيق فقط.
+// pn: عدد رسائل السلسلة السابقة (لفك الرسائل المتأخرة عبر الحدود).
+// x3dh_hdr: رأس X3DH (مفاتيح علنية فقط) يُرسَل حتى يثبت الطرف الآخر الجلسة.
+for (const [col, decl] of [
+  ["ratchet_pub", "TEXT"],
+  ["msg_num", "INTEGER"],
+  ["pn", "INTEGER"],
+  ["x3dh_hdr", "TEXT"],
+]) {
+  try {
+    db.exec(`ALTER TABLE messages ADD COLUMN ${col} ${decl}`);
+  } catch (e) {
+    if (!String(e.message).includes("duplicate column name")) throw e;
+  }
+}
+try {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_ratchet ON messages(conversation_id, sender_device, msg_num) WHERE msg_num IS NOT NULL");
+} catch (e) {
+  console.error("ratchet index:", e.message);
+}
+// ترقية صريحة: كل المحادثات القائمة (بما فيها DM قديمة) تصبح ratchet-capable
+// افتراضياً. العميل يقرأ 0 فقط كتعطيل صريح؛ غياب صف = مفعّل.
+try {
+  db.exec("INSERT OR IGNORE INTO conversation_ratchet (conversation_id, enabled, since) SELECT id, 1, created_at FROM conversations");
+} catch (e) {
+  console.error("ratchet backfill:", e.message);
 }
 
 module.exports = { db, DATA_DIR, UPLOAD_DIR, backfillMessageSequences };

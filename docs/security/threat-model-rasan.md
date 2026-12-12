@@ -1,8 +1,8 @@
 # Threat Model — Rasan
 
-**Version:** 2.1
-**Date:** 2026-10-27
-**Status:** T1 MITIGATED (crypto + UI layers proven by 15 tests) · T2/T8/T11 MITIGATED · T3 (forward secrecy) OPEN
+**Version:** 2.2
+**Date:** 2026-12-12
+**Status:** T1 MITIGATED · T2/T8/T11 MITIGATED · T3 MITIGATED (F2 X3DH + Double Ratchet, tests green)
 
 ## Scope
 1:1 messaging over Web Crypto (ECDH P-256 + AES-GCM), PWA, 12 languages,
@@ -14,7 +14,7 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 |---|---|---|---|---|
 | T1 | HIGH | MITM on key exchange — no TOFU/safety numbers/QR | **MITIGATED** | commit 0365ed3; 15 tests |
 | T2 | MED | No AAD → replay/reordering possible | **MITIGATED** | `web/crypto.js::messageAad` + `web/app.js::sealMessage` (nonce لكل رسالة) + قيد UNIQUE في `server/db.js`؛ `tests/message-aad.test.js` (13) |
-| T3 | MED | No forward secrecy (long-term keys) | **OPEN (معلن بصراحة)** | جلسات صلة فقط (`web/session.js`، غير مدمجة في التطبيق المُرسل)؛ المسار الرئيسي static-static ECDH |
+| T3 | MED | No forward secrecy (long-term keys) | **MITIGATED (F2)** | X3DH + Double Ratchet (`web/crypto.js`, `web/ratchet.js`, `web/prekeys.js`)؛ أدلة FS/post-compromise في `tests/ratchet-x3dh.test.js`, `tests/x3dh.test.js`, `tests/message-aad-v3.test.js` |
 | T4 | LOW | HKDF empty salt | OPEN (low risk) | — |
 | T5 | OK | IV birthday bound | SAFE | analysis |
 | T6 | OK | Recovery code 192-bit + 600k PBKDF2 | SAFE | — |
@@ -55,12 +55,37 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 **Residual risk:**
 - User must actually compare safety numbers / scan QR — TOFU alone only warns on change, doesn't prevent first-contact MITM.
 
-## T3 — Forward Secrecy (OPEN في المسار المُرسل / مبنية في طبقة غير مدمجة)
-`web/session.js` يبني مفاتيح جلستية إبيميرالية موقّعة بالمفتاح طويل الأمد مع مسح
-المفاتيح عند `endSession` (مختبر في `web/session.test.mjs`) — لكنه **غير مدمج في
-`web/app.js`**، فالمحادثات الفعلية تستخدم ECDH static-static: تسريب المفتاح الخاص
-يفك كل الرسائل السابقة واللاحقة. هذا مُعلن الآن في README وليس ادّعاءً مُخفى.
-الإغلاق الحقيقي = Double Ratchet أو MSL/RFC 9420 ضمن خارطة MLS.
+## T3 — Forward Secrecy (MITIGATED — F2 X3DH + Double Ratchet)
+
+**الحالة:** CLOSED (F2). المسار الفعلي للرسائل الخاصة يستخدم X3DH + Double Ratchet
+عند توفر جلسة ratchet (`web/ratchet.js`, `web/prekeys.js`, `web/crypto.js`, `web/app.js`).
+الدليل: `tests/ratchet-x3dh.test.js` (24)، `tests/x3dh.test.js` (7)، `tests/prekeys.test.js` (6)،
+`tests/message-aad-v3.test.js` (6) + العقود المحدثة في `tests/message-*.test.js`.
+
+### Double Ratchet / X3DH (ما نُفّذ)
+- **X3DH:** مفاتيح هوية IK (ECDH) + مفتاح توقيع (ECDSA P-256) + SPK موقّع + OPK أحادي الاستخدام.
+  المبادر يبني SK من DH1..DH4 (مع OPK إن وجد)؛ المستجيب يعيد البناء بنفس المدخلات.
+  توقيع SPK يُتحقق منه (`x3dh: spk signature invalid`) — رفض استبدال SPK (anti-MITM).
+- **DH ratchet:** كل رد يولّد زوج DH جديد (`ratchetStep`) ويشتق root/chain جديدين.
+- **Symmetric ratchet:** `kdfCk` يشتق `mk` لكل رسالة داخل السلسلة (`send`/`receive`).
+- **Forward secrecy:** مفاتيح الرسائل القديمة تُحذف بعد الاستخدام (`mk` لا يُخزن بعد فك/تشفير ناجح)،
+  فالتسريب لاحقاً لا يفتح الرسائل السابقة. (الدليل: اختبارات FS في `ratchet-x3dh.test.js`).
+- **Post-compromise security:** خطوة DH جديدة بعد تسريب حالة تعيد سرية الرسائل الجديدة
+  (الدليل: اختبار post-compromise في `ratchet-x3dh.test.js`).
+
+### AAD v3 (ربط ratchet)
+`rasan-v3|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>|ratchet:<ratchetPub>|n:<msgNum>`
+— نقل الرسالة لسلسلة/موضع آخر أو تغيير `ratchetPub/msgNum/counter` يفشل فك AES-GCM.
+
+### حدود معلنة
+- **MAX_SKIP=1000:** مفاتيح خارج الترتيب تُخزن مؤقتاً ضمن حد أقصى؛ تجاوزه يُرفض (`ratchet: too many skipped`).
+- **OPK exhaustion:** إذا لم يتوفر OPK يُستخدم SPK فقط (`usedOpk=false`) — الاتصال لا ينكسر.
+- **Multi-device:** حالة ratchet لكل (محادثة، جهاز) (`convRatchet:<conv>:<device>`)، والمفتاح الأساسي يُسجّل في meta.
+- **TOFU IK mismatch:** رأس X3DH بهوية مختلفة عن الهوية المتوقعة يُرفض (`prekeys: identity mismatch`).
+- **Offline fallback:** عند عدم توفر جلسة ratchet، يبقى مسار التشفير القديم متاحاً (لا كسر توافق).
+
+### ملاحظة تشغيلية
+الخادم يخزن/ينقل حقول ratchet/prekey العامة فقط؛ لا يرى مفاتيح ratchet الخاصة ولا النص.
 
 ## T2 — AAD (MITIGATED — حقيقي في التطبيق المُرسل)
 كل رسالة تُشفَّر بـAdditional Authenticated Data:
@@ -75,14 +100,11 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 قيد قاعدة بيانات فعلي، وعقد مصدري على كل مسار إرسال/فك).
 
 ### حدود صريحة (غير مُعالَجة)
-- **لا forward secrecy لكل رسالة:** RSA-style static-static ECDH P-256 ⇒ تسريب المفتاح
-  الخاص يفك كل الرسائل السابقة. الحل المعياري (Double Ratchet / MLS) لم يُنفَّذ.
 - **`server/mls.js` بنية بروح MLS** (إبوكات + أغلفة لكل عضو + commitment) وليست
   تنفيذاً متوافقاً مع RFC 9420 — صيغة السلك الرسمية غير منفَّذة.
 - **البيانات الوصفية مكشوفة** للخادم: العضوية، التوقيت، الأحجام، الأنواع، التفاعلات.
-- **إعادة الترتيب/الحذف الخفي:** كان مفتوحاً (بلا رقم تسلسل لكل محادثة) — أُغلق في F1
-  كبند مستقل **T11** أدناه. يبقى الحد أن الفحص على مستوى العميل فقط: خادم خبيث يستطيع
-  حجب رسالة (فتظهر فجوة) لكنه لا يستطيع تقديم ترتيب مزوّر بصمت.
+- **الترتيب/الحجب (T11):** MITIGATED على مستوى العميل — خادم خبيث يستطيع حجب رسالة (فتظهر فجوة) لكنه لا يستطيع تقديم ترتيب مزوّر بصمت. أول رسالة من جهاز جديد تُعد أساساً (محدود ومُعلن).
+- **Forward secrecy (T3):** CLOSED لـF2 ratchet path (اختبارات FS/post-compromise)؛ الرسائل legacy (v1/v2 بدون ratchet) تبقى على الخصائص القديمة ولا تُعاد كتابتها تلقائياً.
 
 ## T11 — Per-conversation sequence: reorder / hidden deletion (MITIGATED — F1)
 

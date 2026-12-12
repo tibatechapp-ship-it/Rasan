@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## 2026-12-12 — F2 (X3DH + Double Ratchet, T3 closed)
+
+- **X3DH:** `web/crypto.js` + `web/prekeys.js` (IK DH+signing, signed SPK, OPK pool, `x3dhInitiator`/`x3dhResponder`, SPK signature verify, TOFU IK mismatch reject, OPK exhaustion fallback).
+- **Double Ratchet:** `web/ratchet.js` (`initFromX3DHInitiator/Responder`, `ratchetEncrypt/Decrypt`, DH+sym ratchet, skipped-key store, `MAX_SKIP=1000`, FS + post-compromise recovery).
+- **Wire/AAD:** `aadVersion=3` (`rasan-v3|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>|ratchet:<ratchetPub>|n:<msgNum>`); messages carry `ratchetPub/msgNum/pn/x3dhHdr`; v3/v2/v1 decrypt fallback. `web/app.js` integrates ratchet session init/accept/encrypt/decrypt.
+- **Server/prekeys:** `/api/prekeys/bundle`, `/api/prekeys/opk/count` (public keys only), ratchet fields validated/stored in `messages`; new tables `prekey_bundles`, `prekey_one_time`, `conversation_ratchet` (M2 migration).
+- **T3 forward secrecy:** CLOSED for ratchet path (evidence: `tests/ratchet-x3dh.test.js`, `tests/x3dh.test.js`, `tests/prekeys.test.js`, `tests/message-aad-v3.test.js`). Legacy v1/v2 messages remain legacy.
+- **Tests/docs:** F2 tests + contract updates; `docs/MIGRATION.md` M2, threat model v2.2, SOCKET_PROTOCOL updated.
+
+
 ### رقم تسلسل لكل جهاز — إغلاق T11 (إعادة الترتيب/الحذف الخفي) — 2026-12-12
 
 - **المشكلة الحقيقية:** `nonce` منع إعادة البث المكرر (T2) فقط. لا شيء منع خادماً من

@@ -1,8 +1,10 @@
 # بروتوكول السوكيت (socket.io) — الأحداث ذات الصلة بالرسائل
 
-مرجع مختصر للأحداث ذات الصلة بالرسائل: AAD/nonce (T2) ورقم التسلسل لكل جهاز (T11).
-المصدر التنفيذي: `server/server.js` (المعالج) و`web/app.js` (العميل)، والاختبارات
-الحاكمة `tests/message-aad.test.js` و`tests/message-seq.test.js`.
+مرجع مختصر للأحداث ذات الصلة بالرسائل: AAD/nonce (T2)، رقم التسلسل لكل جهاز (T11)،
+وF2 forward secrecy (X3DH + Double Ratchet, T3).
+المصدر التنفيذي: `server/server.js` و`web/app.js`/`web/crypto.js`/`web/ratchet.js`/`web/prekeys.js`،
+والاختبارات `tests/message-aad.test.js`, `tests/message-seq.test.js`, `tests/ratchet-x3dh.test.js`,
+`tests/x3dh.test.js`, `tests/prekeys.test.js`, `tests/message-aad-v3.test.js`.
 
 ## `message` (خادم → غرفة المحادثة)
 
@@ -12,20 +14,22 @@
   "type": "text|file|poll|location",
   "ciphertext": "…", "iv": "…", "nonce": "32 hex chars أو null",
   "time": 1700000000000, "attachmentId": null, "replyTo": null,
-  "senderDevice": "d<32 hex> أو null", "counter": 7, "aadVersion": 2,
+  "senderDevice": "d<32 hex> أو null", "counter": 7, "aadVersion": 3,
+  "ratchetPub": "base64 DH pub أو null", "msgNum": 0, "pn": 0,
+  "x3dhHdr": "{v,device,ik,ek,spkId,opk} JSON أو null",
   "clientId": "معرّف العميل (اختياري، ≤64)"
 }
 ```
 
-- `nonce` جزء من AAD. **AAD v2 (كل رسالة جديدة):**
-  `rasan-v2|conv:<id>|from:<sender>|device:<dev>|type:<t>|nonce:<n>|counter:<c>`
-  **AAD v1 (صفوف قديمة، `aadVersion: 1`):** `rasan-v1|conv:<id>|from:<sender>|type:<t>|nonce:<n>`.
-  العميل يختار v2 فقط إذا حضر `senderDevice` + `counter` صالحان؛ وإلا يرجع إلى v1.
-  الرسائل الأقدم من ميزة nonce تحمل `null` وتُفك بلا AAD (توافق خلفي).
-- `senderDevice` + `counter`: رقم تسلسل لكل (محادثة، مرسل، جهاز) يبدأ من 1 ويزيد واحداً.
-  العميل يرتّب/يكشف الحجب بواسطتهما (`web/seq.js`). قبل وصول الترقية كانت الصفوف تُملأ
-  بـ`senderDevice: "legacy"` و`counter` متسلسل زمنياً و`aadVersion: 1`.
-- حضور `clientId` يعني أن الرسالة أرسلها هذا الجهاز (استبدال النسخة المتفائلة).
+- `nonce` جزء من AAD. **AAD v3 (F2 ratchet، كل رسالة ratchet جديدة):**
+  `rasan-v3|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>|ratchet:<ratchetPub>|n:<msgNum>`
+  (ترميز الحقل في التطبيق: `counter` و`msgNum`/`pn` مربوطة بمادة ratchet؛ السطر أعلاه يطابق `web/crypto.js::messageAadV3`).
+  **AAD v2 (F1):** `rasan-v2|conv:<id>|from:<sender>|device:<dev>|type:<t>|nonce:<n>|counter:<c>`
+  **AAD v1 (قديم):** `rasan-v1|conv:<id>|from:<sender>|type:<t>|nonce:<n>`.
+  fallback: v3 فقط عند `aadVersion==3 && ratchetPub && msgNum` صالحين؛ ثم v2 عند `aadVersion==2 && senderDevice && counter`؛ وإلا v1/legacy.
+- `senderDevice` + `counter`: رقم تسلسل لكل (محادثة، مرسل، جهاز) يبدأ من 1 (T11).
+- حقول ratchet: `ratchetPub` = مفتاح DH العلني الحالي للمرسل، `msgNum` = رقم الرسالة داخل السلسلة، `pn` = طول السلسلة السابقة، `x3dhHdr` = رأس X3DH لأول رسائل الاتصال (يحمل `ik/ek/spkId/opk/device`) ويستمر حتى يثبت الاستلام.
+- الخادم يخزن/يعيد هذه الحقول كما هي ولا يراها كنص واضح؛ لا يملك مفاتيح خاصة.
 
 ## `message:ack` (خادم → المرسل فقط)
 

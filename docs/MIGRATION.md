@@ -62,3 +62,45 @@ sqlite3 rasan.db "SELECT name FROM sqlite_master WHERE type='index' AND name='id
 - **الأجهزة**: `sender_device` مشتق من IndexedDB على العميل (`deviceId`)، فلا يوجد مفتاح
   يُدار على الخادم ولا سر جديد في الترحيل. الرسائل القديمة تبقى `legacy` للأبد — وهذا
   مقصود: تُعاد قراءتها كحقيقة تاريخية لا كنطاق تسلسل حي.
+
+---
+
+## M2 — X3DH + Double Ratchet (F2 / T3) — 2026-12
+
+### ماذا يتغيّر
+**جداول جديدة (مفاتيح عامة فقط):**
+
+| الجدول | الغرض | أعمدة أساسية |
+|---|---|---|
+| `prekey_bundles` | حزمة prekey عامة لكل (مستخدم, جهاز) | `user_id, device_id, identity_key, ik_sign, spk_id, spk_pub, spk_sig, updated_at` |
+| `prekey_one_time` | OPK عامة أحادية الاستخدام | `user_id, device_id, opk_id, opk_pub, consumed_at` |
+| `conversation_ratchet` | حالة ratchet عامة/تعريفية للمحادثة | `conv_id, device_a, device_b, created_at` |
+
+**أعمدة جديدة على `messages` (بيانات نقل/ترتيب ratchet، ليست أسرار):**
+
+| العمود | النوع | المعنى |
+|---|---|---|
+| `ratchet_pub` | TEXT | مفتاح DH العام الحالي للمرسل |
+| `msg_num` | INTEGER | رقم الرسالة داخل سلسلة ratchet |
+| `pn` | INTEGER | طول السلسلة السابقة |
+| `x3dh_hdr` | TEXT | رأس X3DH (JSON) لأول رسائل الجلسة |
+
+> لا تُخزَّن مفاتيح ratchet الخاصة على الخادم. الحالة الخاصة (`RasanRatchet`/prekeys الخاصة) تبقى على العميل (IndexedDB/local storage).
+
+### ماذا يفعل الترحيل عند الإقلاع
+1. ينشئ الجداول الجديدة `IF NOT EXISTS`.
+2. يضيف أعمدة ratchet على `messages` بشكل idempotent.
+3. لا backfill لمفاتيح ratchet القديمة (لا مفاتيح قديمة للاسترجاع). الرسائل القديمة تبقى `aad_version=1/2` وتُفك بمسارها القديم؛ الرسائل الجديدة التي تمر ratchet تحمل حقول ratchet + `aadVersion=3`.
+
+### التحقق بعد النشر
+```bash
+sqlite3 rasan.db ".tables" | grep prekey
+sqlite3 rasan.db "PRAGMA table_info(messages);" | grep ratchet
+sqlite3 rasan.db "SELECT COUNT(*) FROM prekey_bundles;"
+```
+وتحقق وظيفي: جلسة جديدة تنتج `aadVersion=3` ورسائل ratchet تُفك على الطرفين.
+
+### rollback
+- آمن تشغيلياً: الكود الأقدم يتجاهل الجداول/الأعمدة الإضافية.
+- rollback كامل يتطلب استعادة نسخة DB قبل الترقية (`.bak`) وعدم تشغيل إصدار F2.
+- لا تحذف الأعمدة يدوياً على الإنتاج إلا مع خطة رجوع واضحة (SQLite لا يدعم DROP COLUMN بسهولة لكل الإصدارات).

@@ -60,6 +60,107 @@ window.RasanCrypto = (() => {
     return `rasan-v2|conv:${conversationId}|from:${senderId}|device:${senderDevice}|type:${type || "text"}|nonce:${nonce}|counter:${counter}`;
   }
 
+  // AAD v3 (F2 — T3): يربط الرسالة بسلسلة الـratchet نفسها: مفتاح الـratchet
+  // العلني للمرسل + رقم الرسالة داخل السلسلة. نقل الرسالة إلى سلسلة/موضع آخر
+  // أو إعادة تشغيلها بعد تقدّم السلسلة يُفشل الوسم التشفيري.
+  function messageAadV3({ conversationId, senderId, senderDevice, type, nonce, counter, ratchetPub, msgNum }) {
+    return `rasan-v3|conv:${conversationId}|from:${senderId}|device:${senderDevice}|type:${type || "text"}|nonce:${nonce}|counter:${counter}|ratchet:${ratchetPub}|n:${msgNum}`;
+  }
+
+  // === F2 primitives: raw DH bytes + HKDF parts (Double Ratchet / X3DH) ===
+  function concatBytes(parts) {
+    const total = parts.reduce((n, p) => n + p.length, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) { out.set(p, off); off += p.length; }
+    return out;
+  }
+  // DH خام (32 بايت base64) — بلا تحويل إلى مفتاح AES: سلسلة الـratchet تحتاج
+  // الأسرار نفسها كمدخل KDF لا مفتاح تشفير جاهز.
+  async function deriveBits(myPrivB64, theirPubB64) {
+    const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: await importPub(theirPubB64) }, await importPriv(myPrivB64), 256);
+    return b64(bits);
+  }
+  const zero32 = () => b64(new Uint8Array(32));
+  function randomBytes(n) { return b64(crypto.getRandomValues(new Uint8Array(n))); }
+  // HKDF مُقسَّم إلى أجزاء بالبايت — لا تقطيع نصوص base64 (خطأ شائع).
+  async function hkdfParts(ikmB64, saltB64, info, lengths) {
+    const total = lengths.reduce((a, b) => a + b, 0);
+    const key = await crypto.subtle.importKey("raw", unb64(ikmB64), "HKDF", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: saltB64 ? unb64(saltB64) : new Uint8Array(32), info: enc.encode(info) },
+      key, total * 8);
+    const bytes = new Uint8Array(bits);
+    const out = [];
+    let off = 0;
+    for (const len of lengths) { out.push(b64(bytes.slice(off, off + len))); off += len; }
+    return out;
+  }
+  async function aesFromBytes(bytesB64) {
+    return crypto.subtle.importKey("raw", unb64(bytesB64), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  }
+
+  // === F2 identity signing key (ECDSA P-256) ===
+  // مفتاح الهوية الحالي ECDH (للتشفير) لا يستطيع التوقيع — لذلك مفتاح توقيع
+  // منفصل يوقّع المفتاح المُوقَّت مسبقاً (SPK)، فيمنع الخادم من استبداله.
+  async function genSigningKeypair() {
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    return { publicKey: b64(await crypto.subtle.exportKey("raw", kp.publicKey)), privateKey: b64(await crypto.subtle.exportKey("pkcs8", kp.privateKey)) };
+  }
+  async function signBytes(privB64, text) {
+    const key = await crypto.subtle.importKey("pkcs8", unb64(privB64), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    return b64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(text)));
+  }
+  async function verifyBytes(pubB64, text, sigB64) {
+    try {
+      const key = await crypto.subtle.importKey("raw", unb64(pubB64), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, unb64(sigB64), enc.encode(text));
+    } catch { return false; }
+  }
+  // ما يوقّعه صاحب البندل: SPK مربوط بالجهاز (منع إعادة استخدامه في جهاز آخر)
+  function spkSigInput(deviceId, spkId, spkPub) { return `rasan-spk-v1|device:${deviceId}|id:${spkId}|pub:${spkPub}`; }
+
+  // === X3DH (F2): اتفاق مفتاح أولي بمصادقة هوية، يعطي بذرة الـratchet ===
+  // KDF = HKDF-SHA256(ikm = F || DH1 || DH2 || DH3 || DH4, salt = 32×0, info)
+  // F = 32 بايت 0xFF (حشو فصل المجال كما في Signal).
+  const X3DH_F = () => new Uint8Array(32).fill(0xff);
+  async function x3dhKey(parts) {
+    const ikm = b64(concatBytes([X3DH_F(), ...parts.map((p) => unb64(p))]));
+    const [sk] = await hkdfParts(ikm, null, "rasan-x3dh-v1", [32]);
+    return sk;
+  }
+  // المبادر: DH1=IK_A×SPK_B، DH2=EK_A×IK_B، DH3=EK_A×SPK_B، DH4=EK_A×OPK_B
+  // إن كان البندل موقّعاً (ikSign + spkSig) فالتوقيع شرط إلزامي: بدونه يستطيع
+  // الخادم استبدال SPK بمفتاحه وقراءة كل المحادثة (MITM). فشل التحقق = رفض.
+  async function x3dhInitiator({ myIdentityPriv, peer }) {
+    if (!peer?.ikDh || !peer?.spkPub) throw new Error("x3dh: bundle incomplete");
+    if (peer.spkSig) {
+      if (!peer.ikSign) throw new Error("x3dh: signed spk without ikSign");
+      const ok = await verifyBytes(peer.ikSign, spkSigInput(peer.device, peer.spkId, peer.spkPub), peer.spkSig);
+      if (!ok) throw new Error("x3dh: spk signature invalid");
+    }
+    const ek = await genKeypair();
+    const parts = [
+      await deriveBits(myIdentityPriv, peer.spkPub),
+      await deriveBits(ek.privateKey, peer.ikDh),
+      await deriveBits(ek.privateKey, peer.spkPub),
+    ];
+    if (peer.opkPub) parts.push(await deriveBits(ek.privateKey, peer.opkPub));
+    return { sk: await x3dhKey(parts), ephemeralPub: ek.publicKey, ephemeralPriv: ek.privateKey, usedOpk: !!peer.opkPub };
+  }
+  // المستجيب: يعكس الأطراف بمفاتيحه الخاصة (SPK/OPK الخاصة بالمعرّفات الواردة)
+  async function x3dhResponder({ myIdentityPriv, mySpkPriv, myOpkPriv, header }) {
+    if (!header?.ik || !header?.ek) throw new Error("x3dh: header incomplete");
+    const parts = [
+      await deriveBits(mySpkPriv, header.ik),
+      await deriveBits(myIdentityPriv, header.ek),
+      await deriveBits(mySpkPriv, header.ek),
+    ];
+    if (myOpkPriv) parts.push(await deriveBits(myOpkPriv, header.ek));
+    else if (header.opk) throw new Error("x3dh: opk referenced but missing locally");
+    return { sk: await x3dhKey(parts) };
+  }
+
   // Random AES-256 key for groups
   async function generateGroupKey() {
     return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
@@ -121,11 +222,15 @@ window.RasanCrypto = (() => {
   }
 
   return {
-    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad, messageAadV2,
+    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad, messageAadV2, messageAadV3,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
+    // F2: X3DH + primitives for the Double Ratchet
+    deriveBits, hkdfParts, aesFromBytes, zero32, randomBytes, concatBytes,
+    genSigningKeypair, signBytes, verifyBytes, spkSigInput,
+    x3dhInitiator, x3dhResponder,
     b64, unb64,
   };
 })();

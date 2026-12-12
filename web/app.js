@@ -95,10 +95,37 @@ function seqState() {
   if (!state._seq) state._seq = RasanSeq.createState();
   return state._seq;
 }
+// F2 (T3): جلسة ratchet للخاص إن وُجدت — عندها المفتاح ليس مشتقاً من الهوية
+// الثابتة بل من سلسلة متبدّلة، فاختراق مفتاح اليوم لا يفك رسائل الأمس.
+function ratchetSession() {
+  const conv = state.activeConv;
+  if (!conv || conv.type !== "dm") return null;
+  return conv._ratchet || null;
+}
+// هل يمكن الإرسال؟ مفتاح المجموعة/الخاص القديم أو جلسة ratchet (أحدهما يكفي).
+function hasSendKey() {
+  return !!(state.activeKey || ratchetSession());
+}
 async function sealMessage(key, plaintext, { conversationId, type }) {
   const nonce = RasanCrypto.newNonce();
   const senderDevice = await ensureDeviceId();
   const counter = RasanSeq.nextSendCounter(seqState(), conversationId, senderDevice);
+  const session = ratchetSession();
+  if (session) {
+    // AAD v3: المفتاح العام للـratchet ورقم الرسالة داخل الوسم — أي تحريف
+    // عليهما على الخادم يُفشل الفك (لا إعادة ترتيب ولا إعادة استهداف صامتة).
+    const out = await RasanRatchet.encrypt(session, plaintext, {
+      conversationId, senderId: state.user.id, senderDevice, type, nonce, counter,
+    });
+    // العدّاد يُحجز فوراً كما في v2: رسالتان متتاليتان لا تأخذان الرقم نفسه.
+    RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
+    await RasanRatchet.save(session);
+    return {
+      ciphertext: out.ciphertext, iv: out.iv, nonce, senderDevice, counter, aadVersion: 3,
+      ratchetPub: out.ratchetPub, msgNum: out.msgNum, pn: out.pn,
+      x3dhHdr: state.activeConv?._x3dhHdr || null,
+    };
+  }
   const aad = RasanCrypto.messageAadV2({ conversationId, senderId: state.user.id, senderDevice, type, nonce, counter });
   const sealed = await RasanCrypto.encrypt(key, plaintext, aad);
   // العدّاد يُحجز فوراً: رسالتان متتاليتان لا تأخذان الرقم نفسه حتى لو
@@ -106,12 +133,19 @@ async function sealMessage(key, plaintext, { conversationId, type }) {
   RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
   return { ...sealed, nonce, senderDevice, counter, aadVersion: 2 };
 }
-// يبني AAD الرسالة بحسب الصيغة التي شُفّرت بها فعلاً: v2 للرسائل التي تحمل
-// جهازاً وعدّاداً (aadVersion = 2)، وv1 للصفوف القديمة (aad_version = 1) —
+// يبني AAD الرسالة بحسب الصيغة التي شُفّرت بها فعلاً: v3 للرسائل التي تحمل
+// رأس ratchet (aad_version = 3)، وv2 للجهاز+العدّاد، وv1 للصفوف القديمة —
 // الفك بصيغة خاطئة يفشل، لذا الاختيار هنا أمني لا تجميلي.
 const messageAadFor = (m) => {
   if (!m?.nonce) return undefined;
   const conversationId = m.conversationId || state.activeConv?.id;
+  if ((m.aadVersion === 3 || m.aad_version === 3) && m.ratchetPub && Number.isInteger(Number(m.msgNum))
+      && m.senderDevice && RasanSeq.isValidCounter(m.counter)) {
+    return RasanCrypto.messageAadV3({
+      conversationId, senderId: m.senderId, senderDevice: m.senderDevice, type: m.type,
+      nonce: m.nonce, counter: m.counter, ratchetPub: m.ratchetPub, msgNum: Number(m.msgNum),
+    });
+  }
   if ((m.aadVersion === 2 || m.aad_version === 2) && m.senderDevice && RasanSeq.isValidCounter(m.counter)) {
     return RasanCrypto.messageAadV2({ conversationId, senderId: m.senderId, senderDevice: m.senderDevice, type: m.type, nonce: m.nonce, counter: m.counter });
   }
@@ -231,6 +265,15 @@ async function idbGet(key) {
     const req = indexedDB.open("rasan", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
     req.onsuccess = () => { const tx = req.result.transaction("kv", "readonly"); const g = tx.objectStore("kv").get(key); g.onsuccess = () => res(g.result); g.onerror = () => rej(g.error); };
+    req.onerror = () => rej(req.error);
+  });
+}
+// حذف مفتاح من المخزن — يحتاجه محو جلسة ratchet (لا نترك مفاتيح ميتة).
+async function idbDel(key) {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open("rasan", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => { const tx = req.result.transaction("kv", "readwrite"); tx.objectStore("kv").delete(key); tx.oncomplete = res; tx.onerror = () => rej(tx.error); };
     req.onerror = () => rej(req.error);
   });
 }
@@ -538,23 +581,38 @@ async function connectSocket() {
     if (existed) { state.convs = state.convs.filter(c => c.id !== conversationId); renderList(); }
     if (state.activeConv?.id === conversationId) $("back").click(); // المحادثة ماتت — عُد للقائمة
   });
-  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at, nonce, senderId, conversationId, type, senderDevice, counter, aadVersion }) => {
+  state.socket.on("message:edited", async ({ id, ciphertext, iv, edited_at, nonce, senderId, conversationId, type, senderDevice, counter, aadVersion, ratchetPub, msgNum, pn }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
-    if (!el || !state.activeKey) return;
+    if (!el) return;
     const conversationId_ = conversationId || state.activeConv?.id;
-    // نفس اختيار الصيغة المستخدم عند التسجيل: v2 إن حمل الصف جهازاً وعدّاداً
-    const aad = nonce
-      ? ((aadVersion === 2 && senderDevice && RasanSeq.isValidCounter(counter))
-        ? RasanCrypto.messageAadV2({ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter })
-        : RasanCrypto.messageAad({ conversationId: conversationId_, senderId, type, nonce }))
-      : undefined;
-    try {
-      const text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv, aad);
-      const span = el.querySelector(".text");
-      if (span) span.textContent = text;
-      const edited = el.querySelector(".edited");
-      if (edited) edited.textContent = "(معدّلة)";
-    } catch (e) { console.error("edit decrypt failed:", e); }
+    let text = null;
+    // F2: تعديل رسالة ratchet يحمل رأس ratchet جديداً (مفتاح رسالة جديد) —
+    // نفكّه عبر الجلسة لا بالمفتاح الثابت.
+    if (aadVersion === 3 && ratchetPub && msgNum != null) {
+      try {
+        const session = await loadRatchetSession(conversationId_, senderDevice);
+        if (session) {
+          text = await RasanRatchet.decrypt(session, { ciphertext, iv, ratchetPub, msgNum: Number(msgNum), pn }, {
+            conversationId: conversationId_, senderId, senderDevice, type, nonce, counter,
+          });
+          await RasanRatchet.save(session);
+        }
+      } catch (e) { console.error("edit ratchet decrypt failed:", e); }
+      if (text == null) return;
+    } else {
+      if (!state.activeKey) return;
+      // نفس اختيار الصيغة المستخدم عند التسجيل: v2 إن حمل الصف جهازاً وعدّاداً
+      const aad = nonce
+        ? ((aadVersion === 2 && senderDevice && RasanSeq.isValidCounter(counter))
+          ? RasanCrypto.messageAadV2({ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter })
+          : RasanCrypto.messageAad({ conversationId: conversationId_, senderId, type, nonce }))
+        : undefined;
+      try { text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv, aad); } catch (e) { console.error("edit decrypt failed:", e); return; }
+    }
+    const span = el.querySelector(".text");
+    if (span) span.textContent = text;
+    const edited = el.querySelector(".edited");
+    if (edited) edited.textContent = "(معدّلة)";
   });
   state.socket.on("typing", ({ conversationId, name, isTyping }) => {
     if (state.activeConv?.id === conversationId) $("typing").textContent = isTyping ? `${name} ${I18N[state.locale].typing}` : "";
@@ -897,6 +955,17 @@ async function openConversation(conv) {
       conv._peer = peer;
       if (peer.public_key) {
         state.activeKey = await RasanCrypto.deriveShared(state.myKeys.privateKey, peer.public_key);
+        // F2 (T3): جلسة ratchet متقدّمة للخاص — مفتاح متبدّل كل رسالة بدل
+        // مشتق ثابت من الهوية. مفتاح DeriveShared يبقى للتوافق فقط (ملفات
+        // قديمة/طرف لم ينشر بندلاً بعد). الفشل لا يمنع فتح الدردشة.
+        conv._ratchet = null;
+        try {
+          const deviceId = await ensureDeviceId();
+          const r = await RasanPrekeys.initiatorSession({ convId: conv.id, peerUsername: peer.username, myKeys: state.myKeys, deviceId, api });
+          conv._ratchet = r.session;
+          conv._ratchetPeerDevice = r.peerDevice;
+          conv._x3dhHdr = r.header || null;
+        } catch (e) { console.error("ratchet init failed:", e); }
         // Bridge to the security/identity module (TOFU + safety number + QR)
         window.dispatchEvent(new CustomEvent("rasan:conv-open", { detail: { peerId: String(peer.id), peerPublicKey: peer.public_key, myPublicKey: state.myKeys?.publicKey || null } }));
       }
@@ -1007,10 +1076,60 @@ async function ensureGroupKey(conv) {
   } catch (e) { console.error("Failed to unwrap group key:", e); }
 }
 
+const isRatchetMessage = (m) => (m.aadVersion === 3 || m.aad_version === 3)
+  && !!m.ratchetPub && m.msgNum != null && Number.isInteger(Number(m.msgNum));
+
+// جلسة ratchet المحفوظة لهذه المحادثة (لو لم تُفتح بعد — نحمّلها من IndexedDB).
+async function loadRatchetSession(convId, device) {
+  const cached = state.activeConv?.id === convId ? state.activeConv._ratchet : null;
+  if (cached && (!device || cached.peerDevice === device)) return cached;
+  const meta = await RasanRatchet.loadMeta(convId);
+  const dev = device || meta.primary;
+  if (!dev) return null;
+  const s = await RasanRatchet.load(convId, dev);
+  if (s && state.activeConv?.id === convId) state.activeConv._ratchet = s;
+  return s;
+}
+
+// رسالة ratchet وصلت وجلسة الطرف المستجيب لم تُبنَ بعد (أول رسالة في المحادثة
+// على جهازنا هذا) — نشتق السر من رأس X3DH المرافق ونبدأ السلسلة.
+async function bootstrapRatchet(m) {
+  if (!m.x3dhHdr) return null;
+  const convId = m.conversationId || state.activeConv?.id;
+  const expectedIk = state.activeConv?._peer?.public_key || null;
+  const session = await RasanPrekeys.acceptHeader({ convId, header: m.x3dhHdr, myKeys: state.myKeys, expectedIk });
+  if (state.activeConv?.id === convId) {
+    state.activeConv._ratchet = session;
+    state.activeConv._ratchetPeerDevice = session.peerDevice;
+  }
+  return session;
+}
+
 async function decryptMessage(m) {
+  const convId = m.conversationId || state.activeConv?.id;
   // AAD: يُشتق من بيانات الرسالة نفسها (محادثة/مرسل/نوع/nonce) — أي عبث بهذه
   // الحقول على الخادم أو في النقل يجعل الفك يفشل بدل إظهار نص مزيّف.
   const aad = messageAadFor(m);
+  // F2 (T3): مسار ratchet — يحمل رقم رسالة ومفتاح ratchet، ومفتاحه ليس
+  // المشتق الثابت. الفك يستهلك الرقم ويرفض إعادة الاستخدام (replay).
+  if (isRatchetMessage(m)) {
+    try {
+      let session = await loadRatchetSession(convId, m.senderDevice);
+      if (!session) session = await bootstrapRatchet(m);
+      if (!session) return "🔒";
+      const text = await RasanRatchet.decrypt(session, {
+        ciphertext: m.ciphertext, iv: m.iv, ratchetPub: m.ratchetPub,
+        msgNum: Number(m.msgNum), pn: m.pn, x3dhHdr: m.x3dhHdr,
+      }, {
+        conversationId: convId, senderId: m.senderId, senderDevice: m.senderDevice,
+        type: m.type, nonce: m.nonce, counter: m.counter,
+      });
+      await RasanRatchet.save(session);
+      // أول رد من الطرف الآخر وصل: رأس X3DH لم يعد لازماً للمستجيب.
+      await RasanPrekeys.clearPendingHeader(convId);
+      return text;
+    } catch (e) { console.error("ratchet decrypt failed:", e); return "🔒"; }
+  }
   try {
     // MLS (أسبوع 3): رسائل تاريخية بإبوك أقدم — مفتاحها من الأرشيف المحلي المحدود
     if (state.activeConv?.mls_enabled && typeof RasanMls !== "undefined" && m.key_version && state.activeKeyVersion && m.key_version !== state.activeKeyVersion) {
@@ -1368,7 +1487,26 @@ async function editMessage(m) {
   const newText = await textPrompt({ title: t("editMsg"), initial: current });
   if (newText === null || newText === current || !newText.trim()) return;
   if (newText.length > 2000) return showToast(t("maxChars"), "error");
-  if (!state.activeKey) return;
+  if (!hasSendKey() || !state.activeConv) return;
+  const convId = state.activeConv.id;
+  const session = await loadRatchetSession(convId, m.senderDevice);
+  if (isRatchetMessage(m) || session) {
+    if (!session) return;
+    // F2: التعديل = مفتاح رسالة جديد في نفس السلسلة. الرقم (msgNum) جديد
+    // ومفتاحه لم يُستهلك؛ لكن counter/جهاز المرسل يبقيان كما في الصف لأن
+    // AAD يُبنى من قيم الخادم المحفوظة (لا نغيّر هوية الرسالة بالتعديل).
+    const nonce = RasanCrypto.newNonce();
+    const out = await RasanRatchet.encrypt(session, newText.trim(), {
+      conversationId: convId, senderId: state.user.id, senderDevice: m.senderDevice,
+      type: m.type, nonce, counter: m.counter,
+    });
+    await RasanRatchet.save(session);
+    state.socket.emit("message:edit", {
+      messageId: m.id, ciphertext: out.ciphertext, iv: out.iv, nonce,
+      ratchetPub: out.ratchetPub, msgNum: out.msgNum, pn: out.pn,
+    });
+    return;
+  }
   const aad = messageAadFor(m);
   const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, newText.trim(), aad);
   state.socket.emit("message:edit", { messageId: m.id, ciphertext, iv });
@@ -1378,7 +1516,7 @@ async function editMessage(m) {
 $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("msg-input").value.trim();
-  if (!text || !state.activeKey || !state.activeConv) return;
+  if (!text || !hasSendKey() || !state.activeConv) return;
   const sealed = await sealMessage(state.activeKey, text, { conversationId: state.activeConv.id, type: "text" });
   sendOrQueue({
     ...sealed, conversationId: state.activeConv.id, type: "text", ephemeral_ttl: 0,
@@ -1417,7 +1555,7 @@ $("reply-cancel")?.addEventListener("click", () => { state.replyTo = null; updat
 // ===== مشاركة الموقع (P4 — نمط Meshtastic GPS): إحداثيات مشفرة E2EE
 // نوع location يمر عبر الخادم كما هو — العرض رقاقة + رابط OSM محلياً
 $("loc-btn")?.addEventListener("click", () => {
-  if (!state.activeKey || !state.activeConv) return;
+  if (!hasSendKey() || !state.activeConv) return;
   if (!navigator.geolocation) return showToast(t("locUnsupported"), "error");
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
@@ -1451,7 +1589,7 @@ function resetPollForm() {
   addPollOptionInput(); addPollOptionInput(); // خياران مبدئيان (Telegram)
 }
 $("poll-btn")?.addEventListener("click", () => {
-  if (!state.activeKey || !state.activeConv) return;
+  if (!hasSendKey() || !state.activeConv) return;
   resetPollForm();
   openModal("poll-modal");
 });
@@ -1575,7 +1713,7 @@ $("file-input").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
   $("file-input").value = "";
-  if (!state.activeKey) return showToast(t("keyNotReady"), "error");
+  if (!hasSendKey()) return showToast(t("keyNotReady"), "error");
   if (file.size > 30 * 1024 * 1024) return showToast(t("maxFileSize"), "error");
   try {
     const buf = await file.arrayBuffer();
@@ -1593,7 +1731,7 @@ $("file-input").addEventListener("change", async (e) => {
 
 /** التشفير + الرفع + الإرسال — مسار مشترك بين المرفقات والمذكرات الصوتية. */
 async function uploadAndSendAttachment(buf, meta, label) {
-  if (!state.activeKey || !state.activeConv) throw new Error("no key");
+  if (!hasSendKey() || !state.activeConv) throw new Error("no key");
   try {
     $("upload-status").classList.remove("hidden");
     $("upload-label").textContent = `تشفير ${label}...`;
@@ -1653,7 +1791,7 @@ $("mic").addEventListener("click", startRecording);
 
 async function startRecording(opts = {}) {
   if (!state.activeConv) return false;
-  if (!state.activeKey) { showToast(t("keyNotReady"), "error"); return false; }
+  if (!hasSendKey()) { showToast(t("keyNotReady"), "error"); return false; }
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     showToast("التسجيل الصوتي غير مدعوم في هذا المتصفح", "error");
     return false;

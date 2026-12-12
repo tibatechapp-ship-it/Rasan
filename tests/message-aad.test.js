@@ -172,7 +172,7 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
   it('الخادم: تحقق صيغة، إدراج، بث، تاريخ، وتعديل — كلها تحمل nonce', () => {
     expect(serverSrc).toMatch(/\/\^\[0-9a-f\]\{32\}\$\//);
     expect(serverSrc).toContain('reason: "bad_nonce"');
-    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*nonce, sender_device, counter, aad_version\)/);
+    expect(serverSrc).toMatch(/INSERT INTO messages \([^)]*nonce, sender_device, counter, aad_version/);
     expect(serverSrc).toMatch(/m\.nonce/);
     expect(serverSrc).toMatch(/emit\("message:edited", \{[^}]*nonce:/);
     // إعادة المحاولة بعد انقطاع: نفس nonce = إقرار بالصف الأصلي لا صف جديد
