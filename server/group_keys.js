@@ -1,13 +1,14 @@
-// mls.js — أسبوع 3 من خارطة المنتَجة: بنية MLS (روح RFC 9420) على الخادم
+// group_keys.js — بنية مفاتيح مجموعة مستوحاة من MLS (ليست RFC 9420 سلكيًا / NOT RFC 9420 wire-compatible)
+// NOT interoperable with Element/Matrix MLS.
 //
-// الخادم هنا Delivery Service غير موثوق كما في MLS: يخزّن أرقام إبوك وcommitment
+// الخادم هنا Delivery Service غير موثوق (كما في نماذج MLS-inspired): يخزّن أرقام إبوك وcommitment
 // وأغلفة معتمة (wrapped_key/iv/eph_pub) فقط — لا يرى سرّ الإبوك إطلاقاً (E2EE).
 //
 // العقود:
 // 1) PUT  /conversations/:id/mls/enabled  — تفعيل/إيقاف (مالك/مشرف، مجموعات وقنوات).
 //    الإيقاف صمّام أمان: يعيد المحادثة لمسار توزيع المفاتيح القديم بلا فقدان بيانات.
 // 2) GET  /conversations/:id/mls/state    — { enabled, epoch, commitment }.
-// 3) POST /conversations/:id/mls/commit   — أي عضو يصدر إبوكاً جديداً (خاصية MLS):
+// 3) POST /conversations/:id/mls/commit   — أي عضو يصدر إبوكاً جديداً (خاصية مستوحاة من MLS):
 //    تحقق صارم (إبوك = الأخير+1 حصراً — السباق يفصله 409 epoch conflict)، وأهداف
 //    الأغلفة أعضاء فعليون، وسقوف أحجام، وكل ذلك ذرياً مع رفع conversations.
 //    current_key_version = الإبوك — فيصار على عقد «الرسالة تحمل إصدار المفتاح
@@ -49,7 +50,7 @@ function createRouter({ authRequired, io }) {
     res.json({ ok: true, mls_enabled: raw });
   });
 
-  // ===== حالة سلسلة MLS للعضو =====
+  // ===== حالة سلسلة مفاتيح المجموعة للعضو =====
   router.get("/conversations/:id/mls/state", authRequired, (req, res) => {
     const convId = Number(req.params.id);
     if (!Number.isInteger(convId)) return res.status(400).json({ error: "bad conversation id" });
@@ -60,7 +61,7 @@ function createRouter({ authRequired, io }) {
     res.json({ enabled: !!conv.mls_enabled, epoch: last?.epoch || 0, commitment: last?.commitment || null });
   });
 
-  // ===== commit إبوك جديد (أي عضو — خاصية MLS) =====
+  // ===== commit إبوك جديد (أي عضو — خاصية مستوحاة من MLS) =====
   router.post("/conversations/:id/mls/commit", authRequired, (req, res) => {
     const convId = Number(req.params.id);
     if (!Number.isInteger(convId)) return res.status(400).json({ error: "bad conversation id" });

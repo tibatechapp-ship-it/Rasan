@@ -1,4 +1,5 @@
-// Rasan MLS — بنية MLS (روح RFC 9420) للمجموعات: إبوكات + التفاف إفيمرالي + commitment
+// Rasan Group Keys — بنية مفاتيح مجموعة مستوحاة من MLS (ليست RFC 9420 سلكيًا): إبوكات + التفاف إفيمرالي + commitment
+// MLS-inspired group key model (NOT RFC 9420 wire-compatible, NOT interoperable with Element/Matrix MLS).
 //
 // لماذا هذه الطبقة؟ نمط توزيع المفاتيح القديم (group_keys) يغلّف مفتاح المجموعة
 // بمفتاح المالك طويل الأمد — من يسرق مفتاح المالك يفكّ كل الأغلفة الحالية
@@ -7,10 +8,10 @@
 // فسرقة المفتاح طويل الأمد لا تفسد شيئاً من المستقبل (Post-Compromise Security
 // بروح TreeKEM)، وسرقة سرّ الإبوك الحالي لا تفضح الإبوكات الماضية ولا القادمة.
 //
-// خصائص مُنفَّذة فعلياً (موثقة في docs/MLS_FIELD_TEST.md):
+// خصائص مُنفَّذة فعلياً (موثقة في docs/GROUP_KEYS_FIELD_TEST.md):
 // 1) إبوكات مرقمة: كل رسالة تحمل key_version = رقم الإبوك — الخادم يفرض التطابق
 //    عبر current_key_version (القاعدة القائمة) فلا التباس.
-// 2) أي عضو يصدر commit (خاصية MLS — لا ازدحام على المالك)؛ تضارب الإبوكات
+// 2) أي عضو يصدر commit (خاصية مستوحاة من MLS — لا ازدحام على المالك)؛ تضارب الإبوكات
 //    يفصله الخادم (409 epoch conflict) فيتبنّى الخاسر إبوك الفائز.
 // 3) التفاف إفيمرالي P-256 لكل عضو في كل commit + HKDF بمعلومات مجال ثابتة
 //    ("rasan-mls-v1 wrap" / "rasan-mls-v1 epoch") + AES-GCM.
@@ -19,9 +20,9 @@
 // 5) أرشفة إبوكات محدودة (آخر 32) لفك تاريخ المحادثة — وفك الرسائل الأقدم من
 //    الأرشيف يبقى ممكناً عبر مسار 🔒 كالرسائل بلا مفتاح (لا كسر للخصوصية).
 //
-// الخادم هنا Delivery Service غير موثوق كما في MLS: يخزّن أغلفة معتمة وأرقام
+// الخادم هنا Delivery Service غير موثوق كما في نماذج MLS-inspired: يخزّن أغلفة معتمة وأرقام
 // إبوك فقط — لا يرى سرّ الإبوك إطلاقاً.
-window.RasanMls = (() => {
+window.RasanGroupKeys = (() => {
   const enc = new TextEncoder();
 
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -138,7 +139,7 @@ window.RasanMls = (() => {
     return { key, epoch, commitment };
   }
 
-  // commit جديد (خاصية MLS: أي عضو) — إبوك جديد بسر عشوائي كلي، أغلفة إفيمرالية لكل عضو
+  // commit جديد (خاصية مستوحاة من MLS: أي عضو) — إبوك جديد بسر عشوائي كلي، أغلفة إفيمرالية لكل عضو
   async function commitNewEpoch(convId, myKeys) {
     if (!_api) throw new Error("mls: api not injected");
     const stateResp = await _api(`/api/conversations/${convId}/mls/state`);
@@ -201,5 +202,5 @@ window.RasanMls = (() => {
 
 // تصدير Node/الاختبارات
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = globalThis.RasanMls;
+  module.exports = globalThis.RasanGroupKeys;
 }

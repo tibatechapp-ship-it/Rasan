@@ -70,5 +70,5 @@
   T3 في `docs/security/threat-model-rasan.md` هو **forward secrecy** وهو ما زال OPEN).
   الكشف يبدأ بعد تثبيت أساس الجهاز: أول رسالة من جهاز جديد تُعدّ أساساً مع إعلان
   عدد المفقود بلا إنذار — لا تمييز ممكن بين تاريخ مبتور ورسائل سابقة الحجب.
-- **لا forward secrecy لكل رسالة** (لا Double Ratchet)؛ `server/mls.js` بنية *بروح*
+- **لا forward secrecy لكل رسالة** (لا Double Ratchet)؛ `server/group_keys.js` بنية *مستوحاة من*
   RFC 9420 لا تنفيذاً متوافقاً.

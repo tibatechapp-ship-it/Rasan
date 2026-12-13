@@ -38,7 +38,7 @@ describe('field checklist (docs/FIELD_CHECKLIST.md)', () => {
       'A) التثبيت والأصول',
       'B) الهوية والجلسة',
       'C) الدردشة الثنائية والجماعية',
-      'D) بنية MLS للمجموعات',
+      'D) بنية مفاتيح المجموعة (MLS-inspired, not RFC 9420)',
       'E) المكالمات',
       'F) الطوارئ والهلع',
       'G) الإشعارات والشبكات الخاصة',
@@ -53,7 +53,7 @@ describe('field checklist (docs/FIELD_CHECKLIST.md)', () => {
     const lines = checklist.match(/^- \[ \] \*\*بند .*$/gm) ?? [];
     expect(lines).toHaveLength(25);
     for (const line of lines) {
-      expect(line).toMatch(/`[a-z0-9./-]+\.(test\.js|spec\.js|yml)`/);
+      expect(line).toMatch(/`[a-z0-9._/-]+\.(test\.js|spec\.js|yml)`/);
     }
   });
 

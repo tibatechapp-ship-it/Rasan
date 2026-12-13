@@ -1,4 +1,4 @@
-// mls.test.js — أسبوع 3 من خارطة المنتَجة: بنية MLS (روح RFC 9420) للمجموعات
+// gk.test.js — أسبوع 3 من خارطة المنتَجة: بنية MLS (روح RFC 9420) للمجموعات
 //
 // الضمانات:
 // 1. التشفير الصرف (وحدة الويب على WebCrypto حقيقي): الغلاف الإفيمرالي يفك بسرّ
@@ -8,7 +8,7 @@
 //    وللمجموعات/القنوات، الإبوك = الأخير+1 حصراً (السباق 409)، أهداف الأغلفة
 //    أعضاء فعليون، current_key_version يرتفع مع الإبوك فيبقى عقد مسار الإرسال
 //    القائم (key_version_mismatch) صحيحاً بلا تعديل فيه، وغير العضو 403.
-// 3. محاكاة ميدانية موثقة (docs/MLS_FIELD_TEST.md): 6 أعضاء — إبوكات بمنشئين
+// 3. محاكاة ميدانية موثقة (docs/GROUP_KEYS_FIELD_TEST.md): 6 أعضاء — إبوكات بمنشئين
 //    مختلفين، سباق commit يتتبنّى الفائز، انضمام متأخر يعيد التهيئة بنفسه،
 //    مغادرة تُوقف فك المستقبل، وفك تاريخ الإبوكات من الأرشيف ثم مسحه.
 // 4. عقود الأسلاك: تركيب server.js، جداول db.js، تحميل index.html، دمج app.js،
@@ -42,7 +42,7 @@ const bearer = (t) => ({ 'content-type': 'application/json', authorization: `Bea
 const call = (path, { method = 'GET', token, body } = {}) =>
   fetch(`http://localhost:${port}${path}`, { method, headers: token ? bearer(token) : { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
 
-const M = () => globalThis.RasanMls;
+const M = () => globalThis.RasanGroupKeys;
 const randomSecret = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
 async function genKeypair() {
   const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey', 'deriveBits']);
@@ -58,13 +58,13 @@ beforeAll(async () => {
   process.env.JWT_SECRET = 'mls-test-secret';
   const dbMod = await import('../server/db.js');
   db = dbMod.db;
-  await import('../server/mls.js');
-  await import('../web/mls.js');
+  await import('../server/group_keys.js');
+  await import('../web/group_keys.js');
 
   const express = (await import('express')).default;
   app = express();
   app.use(express.json());
-  app.use('/api', (await import('../server/mls.js')).createRouter({ authRequired: fakeAuth, io: fakeIo }));
+  app.use('/api', (await import('../server/group_keys.js')).createRouter({ authRequired: fakeAuth, io: fakeIo }));
   server = app.listen(0);
   port = server.address().port;
 
@@ -88,7 +88,7 @@ afterAll(() => {
 });
 
 // ===== 1) وحدة العميل: التشفير الصرف =====
-describe('web/mls.js — التشفير الصرف (WebCrypto حقيقي)', () => {
+describe('web/group_keys.js — التشفير الصرف (WebCrypto حقيقي)', () => {
   let alice;
   let bob;
   beforeAll(async () => {
@@ -143,7 +143,7 @@ describe('web/mls.js — التشفير الصرف (WebCrypto حقيقي)', () =
 });
 
 // ===== 2) الخادم: عقود REST الصارمة (راوتر حقيقي) =====
-describe('server/mls.js — عقود الخادم', () => {
+describe('server/group_keys.js — عقود الخادم', () => {
   it('التفعيل: غريب 403، DM 400، قيمة غير منطقية 400، عضو عادي 403، المشرف ينجح ويبث', async () => {
     expect((await call('/api/conversations/1/mls/enabled', { method: 'PUT', token: 'u:5', body: { enabled: true } })).status).toBe(403);
     expect((await call('/api/conversations/3/mls/enabled', { method: 'PUT', token: 'u:1', body: { enabled: true } })).status).toBe(400);
@@ -270,7 +270,7 @@ describe('محاكاة ميدانية — دورة حياة كاملة (6 أعض
       raceHook: null, // يُستدعى قبل أول commit تالٍ — يحاكي فائزاً خفياً في سباق commit
       members: () => actors.filter((a) => a.active).map((a) => ({ id: a.id, public_key: a.pub })),
     };
-    // خادم وهمي بنفس عقود server/mls.js الحقيقية (إبوك = الأخير+1 + العضوية)
+    // خادم وهمي بنفس عقود server/gk.js الحقيقية (إبوك = الأخير+1 + العضوية)
     const api = async (path, opts = {}) => {
       if (path === `/api/conversations/${CONV}/mls/state`) {
         const e = serverSim.epochs.get(serverSim.currentEpoch);
@@ -420,9 +420,9 @@ describe('عقود الأسلاك — تركيب MLS عبر المستودع', (
   const appSrc = read('web/app.js');
   const i18nSrc = read('web/i18n.js');
 
-  it('server.js: يتطلب mls ويركّبه على /api ويضيف mls_enabled لقائمة المحادثات وORIGIN بيئياً', () => {
-    expect(serverSrc).toContain('require("./mls")');
-    expect(serverSrc).toContain('mls.createRouter({ authRequired, io })');
+  it('server.js: يتطلب group_keys ويركّبه على /api ويضيف mls_enabled لقائمة المحادثات وORIGIN بيئياً', () => {
+    expect(serverSrc).toContain('require("./group_keys")');
+    expect(serverSrc).toContain('groupKeys.createRouter({ authRequired, io })');
     expect(serverSrc).toContain('c.mls_enabled');
     expect(serverSrc).toContain('process.env.ORIGIN');
   });
@@ -434,17 +434,17 @@ describe('عقود الأسلاك — تركيب MLS عبر المستودع', (
     expect(dbSrc).toContain('idx_mls_wraps_user');
   });
 
-  it('index.html: يحمّل mls.js قبل app.js', () => {
-    expect(htmlSrc).toContain('<script src="/mls.js"></script>');
-    expect(htmlSrc.indexOf('/mls.js')).toBeLessThan(htmlSrc.indexOf('/app.js'));
+  it('index.html: يحمّل group_keys.js قبل app.js', () => {
+    expect(htmlSrc).toContain('<script src="/group_keys.js"></script>');
+    expect(htmlSrc.indexOf('/group_keys.js')).toBeLessThan(htmlSrc.indexOf('/app.js'));
   });
 
   it('app.js: الحقن وضمانات الدمج كلها موجودة', () => {
-    expect(appSrc).toContain('RasanMls.init({ api })');
-    expect(appSrc).toContain('RasanMls.ensure(');
-    expect(appSrc).toContain('RasanMls.commitNewEpoch(');
-    expect(appSrc).toContain('RasanMls.adopt(');
-    expect(appSrc).toContain('RasanMls.keyForEpoch(');
+    expect(appSrc).toContain('RasanGroupKeys.init({ api })');
+    expect(appSrc).toContain('RasanGroupKeys.ensure(');
+    expect(appSrc).toContain('RasanGroupKeys.commitNewEpoch(');
+    expect(appSrc).toContain('RasanGroupKeys.adopt(');
+    expect(appSrc).toContain('RasanGroupKeys.keyForEpoch(');
     expect(appSrc).toContain('state.socket.on("mls:commit"');
     expect(appSrc).toContain('state.socket.on("mls:enabled"');
     // حرس MLS في member:added — مسار التغليف القديم لا يلوث سلسلة الإبوكات

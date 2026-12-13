@@ -23,11 +23,11 @@ window.I18N = {
     // P7 — شارة الزائر التجريبي (صفحة /demo)
     demoBanner:"حساب زائر تجريبي — بياناته تُمسح تلقائياً كل بضع ساعات، لا تستخدمه لحسابك الدائم",
     // أسبوع 3 — بنية MLS (روح RFC 9420): إبوكات + أغلفة إفيمرالية + commitment
-    mlsEnableConfirm:"تفعيل تشفير MLS لهذه المحادثة؟ تبدأ سلسلة إبوكات جديدة (سرقة مفتاح اليوم لا تفسد مفاتيح الغد)",
-    mlsRotateConfirm:"توليد إبوك مفاتيح جديد (MLS)؟ كل الأعضاء الحاليون سيكملون تلقائياً والمغادرون يتوقفون عن فك الجديد",
-    mlsEnabledToast:"🔐 تفعّل تشفير MLS — سلسلة إبوكات جديدة",
-    mlsDisabledToast:"أُوقف تشفير MLS — عاد توزيع المفاتيح السابق",
-    mlsRotatedToast:"🔐 مفاتيح جديدة (MLS) — الإبوك",
+    mlsEnableConfirm:"تفعيل مفاتيح مجموعة مستوحاة من MLS لهذه المحادثة؟ تبدأ سلسلة إبوكات جديدة (سرقة مفتاح اليوم لا تفسد مفاتيح الغد) — ليست RFC 9420",
+    mlsRotateConfirm:"توليد إبوك مفاتيح جديد (MLS-inspired)؟ كل الأعضاء الحاليون سيكملون تلقائياً والمغادرون يتوقفون عن فك الجديد",
+    mlsEnabledToast:"🔐 تفعّلت مفاتيح المجموعة (MLS-inspired) — سلسلة إبوكات جديدة",
+    mlsDisabledToast:"أُوقفت مفاتيح المجموعة (MLS-inspired) — عاد توزيع المفاتيح السابق",
+    mlsRotatedToast:"🔐 مفاتيح جديدة (MLS-inspired) — الإبوك",
     // أسبوع 4 — السيادة على الجهاز: جلسات مرئية + تصدير مشفّر ذاتياً
     devicesTitle:"الأجهزة والجلسات", devicesHint:"كل دخول جلسة — اسحب أي جهاز لا تعرفه فوراً فلا يعود بعد ذلك", devicesClose:"إغلاق", logoutAllBtn:"خروج من كل الأجهزة", deviceCurrent:"هذا الجهاز", deviceLastSeen:"آخر ظهور:", deviceKick:"سحب الجلسة", devicesFailed:"تعذّر جلب قائمة الأجهزة", devicesEmpty:"لا جلسات نشطة",
     exportTitle:"تصدير المحادثة مشفّراً", exportHint:"أرشيف كامل للرسائل يُبنى على جهازك ويُشفّر بعبارة مرور لا تُرسل لأي مكان — احفظها جيداً: بلاها لا يُفتح الملف أبداً", exportGo:"تصدير", exportCancel:"إلغاء", exportPassPh:"عبارة المرور (8 محارف فأكثر)", exportPass2Ph:"تأكيد عبارة المرور", exportPassMismatch:"عبارتا المرور غير متطابقتين", exportShortPass:"عبارة المرور قصيرة — 8 محارف فأكثر", exportCollecting:"جارٍ تجميع الرسائل وفكّها محلياً…", exportDone:"✅ صُدّر الأرشيف المشفّر ونُزّل — الخادم لم يرَ شيئاً", exportFailed:"فشل التصدير: ",
@@ -55,10 +55,10 @@ window.I18N = {
     ttlMenu:"⏲ Disappearing timer", ttlOff:"Off", ttl1h:"1 hour", ttl1d:"1 day", ttl1w:"1 week", ttl30d:"30 days", ttlToast:"⏲ Disappearing timer for new messages", ttlClearedToast:"⏲ Disappearing timer cleared", convPending:"Pending request", requestsTitle:"Message requests", reqAccept:"Accept", reqDecline:"Decline", reqAcceptedToast:"✅ Request accepted — chat is now active", reqDeclinedToast:"Request declined and conversation deleted", loadOlder:"⬆ Load older messages", ttlBadge:"⏲",
     // P7 — visitor badge (/demo landing)
     demoBanner:"Visitor demo account — its data is wiped automatically every few hours; don't use it for your permanent account",
-    // Week 3 — MLS architecture (RFC 9420 spirit): epochs + ephemeral wraps + commitment
-    mlsEnableConfirm:"Enable MLS encryption for this chat? A new epoch chain starts (stealing today's key won't compromise tomorrow's)",
-    mlsRotateConfirm:"Generate a new MLS key epoch? All current members continue seamlessly; removed ones stop decrypting new traffic",
-    mlsEnabledToast:"🔐 MLS encryption enabled — new epoch chain",
+    // Week 3 — MLS-inspired group key architecture (NOT RFC 9420 wire-compatible): epochs + ephemeral wraps + commitment
+    mlsEnableConfirm:"Enable MLS-inspired group-key encryption for this chat? A new epoch chain starts (not RFC 9420 wire-compatible)",
+    mlsRotateConfirm:"Generate a new MLS-inspired key epoch? All current members continue seamlessly; removed ones stop decrypting new traffic",
+    mlsEnabledToast:"🔐 MLS-inspired group keys enabled — new epoch chain",
     mlsDisabledToast:"MLS encryption disabled — legacy key distribution restored",
     mlsRotatedToast:"🔐 New keys (MLS) — epoch",
     // Week 4 — device sovereignty: visible sessions + self-encrypted export

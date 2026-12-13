@@ -474,8 +474,8 @@ async function enterApp() {
   $("auth").classList.add("hidden");
   $("app").classList.remove("hidden");
   if (!state.myKeys) state.myKeys = await idbGet("myKeypair");
-  // حقن نداء api في وحدة MLS (التوكن يعيش هنا — أسبوع 3: بنية MLS للمجموعات)
-  if (typeof RasanMls !== "undefined") RasanMls.init({ api });
+  // حقن نداء api في وحدة MLS-inspired (التوكن يعيش هنا — أسبوع 3: بنية مفاتيح مجموعة مستوحاة من MLS-inspired للمجموعات)
+  if (typeof RasanGroupKeys !== "undefined") RasanGroupKeys.init({ api });
   // شارة الزائر التجريبي (P7): حسابات /demo فقط — تذكير دائم بأن البيانات مؤقتة
   if (state.user?.is_demo) $("demo-banner")?.classList.remove("hidden");
   connectSocket();
@@ -636,7 +636,7 @@ async function connectSocket() {
   });
   state.socket.on("member:added", async ({ userId, username }) => {
     if (!state.activeConv) return;
-    // MLS (أسبوع 3): العضو الجديد يعيد تهيئة السلسلة بنفسه عند أول فتح (شفاء ذاتي —
+    // MLS-inspired (أسبوع 3): العضو الجديد يعيد تهيئة السلسلة بنفسه عند أول فتح (شفاء ذاتي —
     // لا غلاف له في الإبوك الحالي) — مسار التغليف القديم هنا لا يعنيه إطلاقاً
     if (state.activeConv.mls_enabled) return;
     // If I'm owner, wrap key for new member
@@ -653,10 +653,10 @@ async function connectSocket() {
   });
   state.socket.on("member:removed", async ({ userId }) => {
     if (!state.activeConv) return;
-    // MLS (أسبوع 3): أي عضو يصدر إبوكاً جديداً يستثني المغادر (خاصية MLS — لا احتكار
+    // MLS-inspired (أسبوع 3): أي عضو يصدر إبوكاً جديداً يستثني المغادر (خاصية MLS-inspired — لا احتكار
     // للمالك)؛ تضارب عضوين متزامنين يفصله الخادم (409) فيتبنّى الخاسر إبوك الفائز
-    if (state.activeConv.mls_enabled && typeof RasanMls !== "undefined" && state.activeKey) {
-      try { await RasanMls.commitNewEpoch(state.activeConv.id, state.myKeys); } catch (e) { console.error("MLS commit failed:", e); }
+    if (state.activeConv.mls_enabled && typeof RasanGroupKeys !== "undefined" && state.activeKey) {
+      try { await RasanGroupKeys.commitNewEpoch(state.activeConv.id, state.myKeys); } catch (e) { console.error("MLS-inspired commit failed:", e); }
       return;
     }
     const { members } = await api(`/api/conversations/${state.activeConv.id}/members`).catch(() => ({ members: [] }));
@@ -664,14 +664,14 @@ async function connectSocket() {
     if (!me || !["owner", "admin"].includes(me.role)) return;
     try { await rotateGroupKey(state.activeConv); } catch (e) { console.error("Key rotation failed:", e); }
   });
-  // MLS (أسبوع 3): عضو آخر نشر إبوكاً جديداً — تبنّاه فوراً إن كنت في هذه المحادثة
+  // MLS-inspired (أسبوع 3): عضو آخر نشر إبوكاً جديداً — تبنّاه فوراً إن كنت في هذه المحادثة
   state.socket.on("mls:commit", async ({ conversationId, epoch, by }) => {
     if (!state.activeConv || state.activeConv.id !== conversationId || by === state.user.id) return;
-    if (!state.activeConv.mls_enabled || typeof RasanMls === "undefined") return;
+    if (!state.activeConv.mls_enabled || typeof RasanGroupKeys === "undefined") return;
     try {
-      const mls = await RasanMls.adopt(state.activeConv.id, state.myKeys, epoch);
+      const mls = await RasanGroupKeys.adopt(state.activeConv.id, state.myKeys, epoch);
       if (mls && mls.key) { state.activeKey = mls.key; state.activeKeyVersion = mls.epoch; showToast(`${t("mlsRotatedToast")} #${epoch}`, "info"); }
-    } catch (e) { console.error("MLS adopt failed:", e); }
+    } catch (e) { console.error("MLS-inspired adopt failed:", e); }
   });
   // MLS: فُعّل/أُوقف على المحادثة — حدّث الحالة المحلية فوراً
   state.socket.on("mls:enabled", ({ conversationId, enabled }) => {
@@ -986,14 +986,14 @@ async function openConversation(conv) {
       conv._members = members;
       conv._myRole = members.find((m) => m.id === state.user.id)?.role || "member";
     } catch { conv._myRole = "member"; }
-    // MLS (أسبوع 3): المحادثات المفعّل فيها MLS تأخذ مفتاحها من سلسلة الإبوكات
+    // MLS-inspired (أسبوع 3): المحادثات المفعّل فيها MLS-inspired تأخذ مفتاحها من سلسلة الإبوكات
     // (HKDF من سرّ الإبوك) — مسار التشفير نفسه كما هو: state.activeKey فقط
-    // تغيّر مصدره. فشل MLS لا يمنع فتح المحادثة: ensureGroupKey أعلاه يبقى احتياطاً.
-    if (conv.mls_enabled && typeof RasanMls !== "undefined") {
+    // تغيّر مصدره. فشل MLS-inspired لا يمنع فتح المحادثة: ensureGroupKey أعلاه يبقى احتياطاً.
+    if (conv.mls_enabled && typeof RasanGroupKeys !== "undefined") {
       try {
-        const mls = await RasanMls.ensure(conv, state.myKeys);
+        const mls = await RasanGroupKeys.ensure(conv, state.myKeys);
         if (mls && mls.key) { state.activeKey = mls.key; state.activeKeyVersion = mls.epoch; }
-      } catch (e) { console.error("MLS ensure failed:", e); }
+      } catch (e) { console.error("MLS-inspired ensure failed:", e); }
     }
   }
 
@@ -1131,9 +1131,9 @@ async function decryptMessage(m) {
     } catch (e) { console.error("ratchet decrypt failed:", e); return "🔒"; }
   }
   try {
-    // MLS (أسبوع 3): رسائل تاريخية بإبوك أقدم — مفتاحها من الأرشيف المحلي المحدود
-    if (state.activeConv?.mls_enabled && typeof RasanMls !== "undefined" && m.key_version && state.activeKeyVersion && m.key_version !== state.activeKeyVersion) {
-      const k = await RasanMls.keyForEpoch(state.activeConv.id, m.key_version);
+    // MLS-inspired (أسبوع 3): رسائل تاريخية بإبوك أقدم — مفتاحها من الأرشيف المحلي المحدود
+    if (state.activeConv?.mls_enabled && typeof RasanGroupKeys !== "undefined" && m.key_version && state.activeKeyVersion && m.key_version !== state.activeKeyVersion) {
+      const k = await RasanGroupKeys.keyForEpoch(state.activeConv.id, m.key_version);
       if (k) return await RasanCrypto.decrypt(k, m.ciphertext, m.iv, aad);
     }
     if (state.activeKey) return await RasanCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad);
@@ -2169,12 +2169,12 @@ $("logout-all-btn")?.addEventListener("click", async () => {
 // ===== Rotate key button =====
 $("rotate-key").addEventListener("click", async () => {
   if (!state.activeConv || state.activeConv.type === "dm") return;
-  // MLS (أسبوع 3): المحادثة على سلسلة الإبوكات → زر التدوير يصدر إبوكاً جديداً؛
-  // غير المفعّلة → العرض بتفعيل MLS أولاً (يبدأ الإبوك 1 فوراً بعد التأكيد)
-  if (state.activeConv.mls_enabled && typeof RasanMls !== "undefined") {
+  // MLS-inspired (أسبوع 3): المحادثة على سلسلة الإبوكات → زر التدوير يصدر إبوكاً جديداً؛
+  // غير المفعّلة → العرض بتفعيل MLS-inspired أولاً (يبدأ الإبوك 1 فوراً بعد التأكيد)
+  if (state.activeConv.mls_enabled && typeof RasanGroupKeys !== "undefined") {
     if (!confirm(t("mlsRotateConfirm"))) return;
     try {
-      const r = await RasanMls.commitNewEpoch(state.activeConv.id, state.myKeys);
+      const r = await RasanGroupKeys.commitNewEpoch(state.activeConv.id, state.myKeys);
       showToast(`${t("mlsRotatedToast")} #${r.epoch}`, "success");
     } catch (e) { showToast(translateErr(e.message), "error"); }
     return;
@@ -2183,7 +2183,7 @@ $("rotate-key").addEventListener("click", async () => {
   try {
     await api(`/api/conversations/${state.activeConv.id}/mls/enabled`, { method: "PUT", body: JSON.stringify({ enabled: true }) });
     state.activeConv.mls_enabled = 1;
-    const r = await RasanMls.commitNewEpoch(state.activeConv.id, state.myKeys);
+    const r = await RasanGroupKeys.commitNewEpoch(state.activeConv.id, state.myKeys);
     showToast(`${t("mlsEnabledToast")} (#${r.epoch})`, "success");
   } catch (e) { showToast(translateErr(e.message), "error"); }
 });
