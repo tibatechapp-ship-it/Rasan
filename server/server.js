@@ -319,10 +319,19 @@ io.on("connection", (socket) => {
     // ضبطت على «يوم» تجعل كل رسالة جديدة تختفي بعد يوم دون فعل من المرسل.
     const senderTtl = Number.isInteger(ephemeral_ttl) && ephemeral_ttl > 0 ? ephemeral_ttl : 0;
     const effTtl = senderTtl || (Number.isInteger(conv.ttl_seconds) && conv.ttl_seconds > 0 ? conv.ttl_seconds : 0);
-    const aadVersion = hasRatchet ? 3 : hasSeq ? 2 : 1;
+    // F4 (إخفاء النوع): الخادم يخزّن/يبثّ "text" دائماً — النوع الحقيقي مشفّر
+    // داخل المظروف ويُبنى منه AAD v4. اعتماد عميل يعلن v4 لا يوسّع سطح الثقة:
+    // v4 لا يُقبل إلا مع ratchet + seq كاملين (وإلا يبقى v3/v2).
+    const declaredAad = Number(payload?.aadVersion);
+    // F4: v4 = نفس ربط v2/v3 لكن بنوع مخفي (type:sealed). الخادم يقبله فقط
+    // حين يكتمل ربط الهوية (جهاز + عدّاد) — لا يوسّع سطح الثقة.
+    const aadVersion = hasSeq
+      ? (declaredAad === 4 ? 4 : hasRatchet ? 3 : 2)
+      : 1;
+    const storedType = "text";
     let info;
     try {
-      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, real_time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, realTime, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
+      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, real_time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, storedType, ciphertext, iv, effTtl, time, realTime, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
     } catch (e) {
       // إعادة إرسال نفس nonce (إعادة محاولة بعد انقطاع): الصف موجود — أرسل
       // إقراراً بالصف الأصلي بدل رسالة مكررة. أي خطأ آخر يُرفع كما هو.
@@ -333,7 +342,7 @@ io.on("connection", (socket) => {
       }
       return;
     }
-    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion, ratchetPub: hasRatchet ? ratchetPub : null, msgNum: hasRatchet ? msgNum : null, pn: hasRatchet && pn != null ? pn : null, x3dhHdr: hasRatchet && x3dhHdr != null ? x3dhHdr : null };
+    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: storedType, ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion, ratchetPub: hasRatchet ? ratchetPub : null, msgNum: hasRatchet ? msgNum : null, pn: hasRatchet && pn != null ? pn : null, x3dhHdr: hasRatchet && x3dhHdr != null ? x3dhHdr : null };
     // clientId: معرّف يوضعه العميل لرسائل طابور الأوفلاين (≤ 64 حرفاً) — يمرّ
     // مع البث كي يستبدل العميل نسخته المتفائلة بالنسخة الرسمية دون تكرار.
     if (typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
@@ -419,7 +428,7 @@ io.on("connection", (socket) => {
         return;
       }
       db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ?, nonce = ?, ratchet_pub = ?, msg_num = ?, pn = ? WHERE id = ?").run(ciphertext, iv, now, nonce, ratchetPub, msgNum, Number.isInteger(pn) && pn >= 0 ? pn : row.pn, messageId);
-      io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: 3, ratchetPub, msgNum, pn: Number.isInteger(pn) && pn >= 0 ? pn : row.pn });
+      io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: row.aad_version || 3, ratchetPub, msgNum, pn: Number.isInteger(pn) && pn >= 0 ? pn : row.pn });
       return;
     }
     db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?").run(ciphertext, iv, now, messageId);

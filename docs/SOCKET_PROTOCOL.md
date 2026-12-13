@@ -11,7 +11,7 @@ F2 forward secrecy (X3DH + Double Ratchet, T3)، وF4 إخفاء التوقيت/
 ```json
 {
   "id": 123, "conversationId": "c1", "senderId": "u1", "senderName": "…",
-  "type": "text|file|poll|location",
+  "type": "text",
   "ciphertext": "…", "iv": "…", "nonce": "32 hex chars أو null",
   "time": 1700000000000, "attachmentId": null, "replyTo": null,
   "senderDevice": "d<32 hex> أو null", "counter": 7, "aadVersion": 3,
@@ -21,12 +21,16 @@ F2 forward secrecy (X3DH + Double Ratchet, T3)، وF4 إخفاء التوقيت/
 }
 ```
 
-- `nonce` جزء من AAD. **AAD v3 (F2 ratchet، كل رسالة ratchet جديدة):**
+- **إخفاء النوع (F4):** الخادم يخزّن ويبثّ `type: "text"` دائماً؛ النوع الحقيقي (`file`/`poll`/`location`) داخل المظروف `r4:` (حقل `ty`) ويُستعاد على العميل بعد الفك. التوجيه والإشعارات لا تعتمد على النوع.
+- `nonce` جزء من AAD. **AAD v4 (F4، يحل مكان v3 حيث `aadVersion=4`):**
+  `rasan-v4|conv:<id>|from:<uid>|device:<dev>|type:sealed|nonce:<n>|counter:<c>` ثم `|ratchet:<ratchetPub>|n:<msgNum>` حين يوجد ratchet.
+  الوسم ثابت `type:sealed` (= مضمون الاخفاء) و`pn` **غير** مربوط (يُرسل في الرأس فقط).
+  **AAD v3 (F2 ratchet، كل رسالة ratchet جديدة):**
   `rasan-v3|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>|ratchet:<ratchetPub>|n:<msgNum>`
   (ترميز الحقل في التطبيق: `counter` و`msgNum`/`pn` مربوطة بمادة ratchet؛ السطر أعلاه يطابق `web/crypto.js::messageAadV3`).
   **AAD v2 (F1):** `rasan-v2|conv:<id>|from:<sender>|device:<dev>|type:<t>|nonce:<n>|counter:<c>`
   **AAD v1 (قديم):** `rasan-v1|conv:<id>|from:<sender>|type:<t>|nonce:<n>`.
-  fallback: v3 فقط عند `aadVersion==3 && ratchetPub && msgNum` صالحين؛ ثم v2 عند `aadVersion==2 && senderDevice && counter`؛ وإلا v1/legacy.
+  fallback: v4 عند `aadVersion==4 && senderDevice && counter` (وإن وُجد ratchetPub+msgNum يُربطان)؛ ثم v3 عند `aadVersion==3 && ratchetPub && msgNum`؛ ثم v2 عند `aadVersion==2 && senderDevice && counter`؛ وإلا v1/legacy. الخادم يقبل `aadVersion=4` فقط مع seq كامل (`hasSeq`).
 - `senderDevice` + `counter`: رقم تسلسل لكل (محادثة، مرسل، جهاز) يبدأ من 1 (T11).
 - حقول ratchet: `ratchetPub` = مفتاح DH العلني الحالي للمرسل، `msgNum` = رقم الرسالة داخل السلسلة، `pn` = طول السلسلة السابقة، `x3dhHdr` = رأس X3DH لأول رسائل الاتصال (يحمل `ik/ek/spkId/opk/device`) ويستمر حتى يثبت الاستلام.
 - الخادم يخزن/يعيد هذه الحقول كما هي ولا يراها كنص واضح؛ لا يملك مفاتيح خاصة.

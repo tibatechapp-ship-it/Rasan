@@ -7,6 +7,7 @@
 ## 2026-12-13 — F4 (zero-metadata: توقيت/حجم + T12)
 
 - **إزاحة التوقيت الخارجي:** `server/server.js::shiftOuterTime` — كل `time` مخزَّن/مبثوث = الوقت الحقيقي ±5 أيام عشوائياً؛ لا `realTime` في أي حدث سوكيت أو استجابة REST.
+- **إخفاء النوع:** الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي داخل مظروف `r4:` (`ty`) ويُستعاد بعد الفك؛ AAD v4 (`rasan-v4|…|type:sealed|…`) يربط الوسم الثابت ويستبدل v3 حيث `aadVersion=4` (`pn` غير مربوط)؛ `tests/type-hiding.test.js`.
 - **مظروف الوقت الحقيقي:** `web/crypto.js::wrapEnvelope`/`unwrapEnvelope` — `r4:{"v":1,"t":<ms>,"b":"<b64>","p":"<pad>"}`؛ الوقت الحقيقي والنوع داخل الحمولة المشفّرة؛ توافق خلفي كامل (أي نص لا يطابق يُعاد كما هو).
 - **حشو الدلو:** 512/1024/4096/16384 بايت (ثم مضاعفات 16K) ببايتات عشوائية تُهمَل عند الفك — إخفاء الحجم الفعلي إلا فئة خشنة.
 - **عمود `real_time`:** migration idempotent + backfill `real_time = time` + فهرس `idx_msg_conv_page(conversation_id, time DESC, msg_num DESC, id DESC)`؛ يستخدمه **فقط** مسح المتلاشية `COALESCE(real_time, time)` كي لا تموت الرسائل مبكراً/متأخراً بسبب الإزاحة.

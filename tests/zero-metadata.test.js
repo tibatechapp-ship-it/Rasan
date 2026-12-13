@@ -162,7 +162,7 @@ describe('الخادم — إزاحة الوقت الخارجي وحفظ الو�
   });
 
   it('العميل: الإرسال يلفّ النص، الفك يفتح المظروف، والعرض بالوقت الحقيقي', () => {
-    expect(appSrc).toMatch(/RasanCrypto\.wrapEnvelope\(plaintext, realTime\)/);
+    expect(appSrc).toMatch(/RasanCrypto\.wrapEnvelope\(plaintext, realTime, type\)/);
     expect(appSrc).toMatch(/async function decryptRawMessage\(/);
     expect(appSrc).toMatch(/async function decryptMessage\([\s\S]{0,600}?unwrapEnvelope/);
     expect(appSrc).toMatch(/RasanSeq\.displayTime\(m\)/);
@@ -170,7 +170,7 @@ describe('الخادم — إزاحة الوقت الخارجي وحفظ الو�
   });
 
   it('مسار التعديل يلفّ النص الجديد ويفتح المظروف عند الاستقبال', () => {
-    expect(appSrc).toMatch(/const editEnvelope = RasanCrypto\.wrapEnvelope\(newText\.trim\(\), Date\.now\(\)\)/);
+    expect(appSrc).toMatch(/const editEnvelope = RasanCrypto\.wrapEnvelope\(newText\.trim\(\), Date\.now\(\), m\.type\)/);
     expect(appSrc).toMatch(/const envEdit = RasanCrypto\.unwrapEnvelope\(text\);/);
   });
 });

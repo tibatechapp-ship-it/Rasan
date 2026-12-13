@@ -113,30 +113,31 @@ async function sealMessage(key, plaintext, { conversationId, type }) {
   // F4 (zero-metadata): الوقت الحقيقي يُلفّ داخل الحمولة المشفّرة — الخادم يخزّن
   // ويبثّ وقتاً مُزاحاً ±5 أيام فقط. المظروف يبقي النص كما هو بعد الفك.
   const realTime = Date.now();
-  const envelope = RasanCrypto.wrapEnvelope(plaintext, realTime);
+  // F4: النوع الحقيقي داخل المظروف المشفّر (الخادم لا يراه) — envelope.ty
+  const envelope = RasanCrypto.wrapEnvelope(plaintext, realTime, type);
   const session = ratchetSession();
   if (session) {
     // AAD v3: المفتاح العام للـratchet ورقم الرسالة داخل الوسم — أي تحريف
     // عليهما على الخادم يُفشل الفك (لا إعادة ترتيب ولا إعادة استهداف صامتة).
     const out = await RasanRatchet.encrypt(session, envelope, {
-      conversationId, senderId: state.user.id, senderDevice, type, nonce, counter,
+      conversationId, senderId: state.user.id, senderDevice, type, nonce, counter, aadVersion: 4,
     });
     // العدّاد يُحجز فوراً كما في v2: رسالتان متتاليتان لا تأخذان الرقم نفسه.
     RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
     await RasanRatchet.save(session);
     return {
-      ciphertext: out.ciphertext, iv: out.iv, nonce, senderDevice, counter, aadVersion: 3,
+      ciphertext: out.ciphertext, iv: out.iv, nonce, senderDevice, counter, aadVersion: 4,
       ratchetPub: out.ratchetPub, msgNum: out.msgNum, pn: out.pn,
       x3dhHdr: state.activeConv?._x3dhHdr || null,
       realTime,
     };
   }
-  const aad = RasanCrypto.messageAadV2({ conversationId, senderId: state.user.id, senderDevice, type, nonce, counter });
+  const aad = RasanCrypto.messageAadV4({ conversationId, senderId: state.user.id, senderDevice, nonce, counter });
   const sealed = await RasanCrypto.encrypt(key, envelope, aad);
   // العدّاد يُحجز فوراً: رسالتان متتاليتان لا تأخذان الرقم نفسه حتى لو
   // بقيت الأولى في الطابور (وإلا صار الإرسال المتأخر تصادماً على الخادم).
   RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
-  return { ...sealed, nonce, senderDevice, counter, aadVersion: 2, realTime };
+  return { ...sealed, nonce, senderDevice, counter, aadVersion: 4, realTime };
 }
 // يبني AAD الرسالة بحسب الصيغة التي شُفّرت بها فعلاً: v3 للرسائل التي تحمل
 // رأس ratchet (aad_version = 3)، وv2 للجهاز+العدّاد، وv1 للصفوف القديمة —
@@ -144,6 +145,13 @@ async function sealMessage(key, plaintext, { conversationId, type }) {
 const messageAadFor = (m) => {
   if (!m?.nonce) return undefined;
   const conversationId = m.conversationId || state.activeConv?.id;
+  if ((m.aadVersion === 4 || m.aad_version === 4) && m.senderDevice && RasanSeq.isValidCounter(m.counter)) {
+    return RasanCrypto.messageAadV4({
+      conversationId, senderId: m.senderId, senderDevice: m.senderDevice,
+      nonce: m.nonce, counter: m.counter,
+      ratchetPub: m.ratchetPub, msgNum: Number.isInteger(Number(m.msgNum)) ? Number(m.msgNum) : undefined,
+    });
+  }
   if ((m.aadVersion === 3 || m.aad_version === 3) && m.ratchetPub && Number.isInteger(Number(m.msgNum))
       && m.senderDevice && RasanSeq.isValidCounter(m.counter)) {
     return RasanCrypto.messageAadV3({
@@ -224,10 +232,17 @@ function claimNonce(m) {
   return true;
 }
 
+// F4 (إخفاء النوع): الخادم يرى "text" دائماً. كائن الطابور/الإرسال يحتفظ
+// بالنوع الحقيقي محلياً فقط (للعرض والردود)، والنسخة التي تعبر Socket تحمل
+// النوع المحايد — النوع الحقيقي مشفّر داخل المظروف.
+function wireMessage(payload) {
+  return { ...payload, type: "text" };
+}
 function sendOrQueue(payload, { preview, pendingRender } = {}) {
   payload.clientId = newClientId();
   const connected = !!state.socket?.connected;
-  if (connected) state.socket.emit("message", payload);
+  const wire = wireMessage(payload);
+  if (connected) state.socket.emit("message", wire);
   else { state.outbox.push({ ...payload }); saveOutbox(); }
   if (state.activeConv?.id === payload.conversationId && pendingRender) {
     appendMessage({
@@ -250,7 +265,7 @@ function flushOutbox() {
         type: item.type, text: item._preview || "", time: Date.now(), pending: true,
       });
     }
-    state.socket.emit("message", item);
+    state.socket.emit("message", wireMessage(item));
   }
 }
 
@@ -535,11 +550,12 @@ async function connectSocket() {
     // وتُعيد جلب المحادثة حتى لا يبقى العرض ناقصاً بلا إشعار (حذف خفي).
     if (noteSeqOnReceive(msg) === "dup") return;
     if (state.activeConv && msg.conversationId === state.activeConv.id) {
+      // F4: نفك أولاً — النوع الحقيقي (file/poll/location) داخل المظروف،
+      // والخادم لا يبثّه أبداً (msg.type = "text" من الخادم دائماً).
+      const text = await decryptMessage(msg);
       if (msg.type === "file") {
-        const text = await decryptMessage(msg);
         try { appendFileMessage(msg, JSON.parse(text)); } catch { appendMessage({ ...msg, text: "📎 ملف" }); }
       } else {
-        const text = await decryptMessage(msg);
         appendMessage({ ...msg, text });
       }
     } else {
@@ -593,7 +609,7 @@ async function connectSocket() {
     let text = null;
     // F2: تعديل رسالة ratchet يحمل رأس ratchet جديداً (مفتاح رسالة جديد) —
     // نفكّه عبر الجلسة لا بالمفتاح الثابت.
-    if (aadVersion === 3 && ratchetPub && msgNum != null) {
+    if ((aadVersion === 3 || aadVersion === 4) && ratchetPub && msgNum != null) {
       try {
         const session = await loadRatchetSession(conversationId_, senderDevice);
         if (session) {
@@ -608,7 +624,7 @@ async function connectSocket() {
       if (!state.activeKey) return;
       // نفس اختيار الصيغة المستخدم عند التسجيل: v2 إن حمل الصف جهازاً وعدّاداً
       const aad = nonce
-        ? ((aadVersion === 2 && senderDevice && RasanSeq.isValidCounter(counter))
+        ? (((aadVersion === 2 || aadVersion === 4) && senderDevice && RasanSeq.isValidCounter(counter))
           ? RasanCrypto.messageAadV2({ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter })
           : RasanCrypto.messageAad({ conversationId: conversationId_, senderId, type, nonce }))
         : undefined;
@@ -1026,11 +1042,10 @@ async function openConversation(conv) {
   seedSeqFromHistory(msgsResp.messages);
   // F4: الترتيب المعروض يُصحّح إزاحة الوقت — الخادم رتّب على outer_ts المُزاح.
   for (const m of RasanSeq.sortForDisplay(msgsResp.messages)) {
+    const text = await decryptMessage(m); // F4: يفك النوع الحقيقي أيضاً
     if (m.type === "file") {
-      const text = await decryptMessage(m);
       try { appendFileMessage(m, JSON.parse(text)); } catch { appendMessage({ ...m, text: "📎 ملف" }); }
     } else {
-      const text = await decryptMessage(m);
       appendMessage({ ...m, text });
     }
   }
@@ -1069,11 +1084,10 @@ async function loadOlder() {
     const box = $("messages");
     const prevHeight = box.scrollHeight;
     for (const m of RasanSeq.sortForDisplay(resp.messages)) {
+      const text = await decryptMessage(m); // F4: يفك النوع الحقيقي أيضاً
       if (m.type === "file") {
-        const text = await decryptMessage(m);
         try { appendFileMessage(m, JSON.parse(text), { prepend: true }); } catch { appendMessage({ ...m, text: "📎 ملف" }, { prepend: true }); }
       } else {
-        const text = await decryptMessage(m);
         appendMessage({ ...m, text }, { prepend: true });
       }
     }
@@ -1103,7 +1117,7 @@ async function ensureGroupKey(conv) {
   } catch (e) { console.error("Failed to unwrap group key:", e); }
 }
 
-const isRatchetMessage = (m) => (m.aadVersion === 3 || m.aad_version === 3)
+const isRatchetMessage = (m) => (m.aadVersion === 3 || m.aad_version === 3 || m.aadVersion === 4 || m.aad_version === 4)
   && !!m.ratchetPub && m.msgNum != null && Number.isInteger(Number(m.msgNum));
 
 // جلسة ratchet المحفوظة لهذه المحادثة (لو لم تُفتح بعد — نحمّلها من IndexedDB).
@@ -1150,6 +1164,7 @@ async function decryptRawMessage(m) {
       }, {
         conversationId: convId, senderId: m.senderId, senderDevice: m.senderDevice,
         type: m.type, nonce: m.nonce, counter: m.counter,
+        aadVersion: (m.aadVersion === 3 || m.aad_version === 3) ? 3 : 4,
       });
       await RasanRatchet.save(session);
       // أول رد من الطرف الآخر وصل: رأس X3DH لم يعد لازماً للمستجيب.
@@ -1175,6 +1190,9 @@ async function decryptMessage(m) {
   const raw = await decryptRawMessage(m);
   const env = RasanCrypto.unwrapEnvelope(raw);
   if (Number.isFinite(env.realTime) && env.realTime > 0) m.realTime = env.realTime;
+  // F4: النوع الحقيقي من المظروف (الخادم أرسله "text" دائماً). لا نبدّله إذا
+  // فشل الفك (raw = "🔒") — حينها env.type = null.
+  if (env.type) m.type = env.type;
   return env.text;
 }
 
@@ -1531,7 +1549,7 @@ async function editMessage(m) {
   const session = await loadRatchetSession(convId, m.senderDevice);
   // F4: نص التعديل يبقى مظروفاً كذلك — التوقيت الحقيقي لوقت التعديل يعيش
   // مشفّراً، والخادم يرى الحمولة فقط بلا وقت حقيقي.
-  const editEnvelope = RasanCrypto.wrapEnvelope(newText.trim(), Date.now());
+  const editEnvelope = RasanCrypto.wrapEnvelope(newText.trim(), Date.now(), m.type);
   if (isRatchetMessage(m) || session) {
     if (!session) return;
     // F2: التعديل = مفتاح رسالة جديد في نفس السلسلة. الرقم (msgNum) جديد
@@ -1540,7 +1558,7 @@ async function editMessage(m) {
     const nonce = RasanCrypto.newNonce();
     const out = await RasanRatchet.encrypt(session, editEnvelope, {
       conversationId: convId, senderId: state.user.id, senderDevice: m.senderDevice,
-      type: m.type, nonce, counter: m.counter,
+      type: m.type, nonce, counter: m.counter, aadVersion: 4,
     });
     await RasanRatchet.save(session);
     state.socket.emit("message:edit", {
@@ -2108,12 +2126,13 @@ async function gatherHistory(conv, onProgress) {
     const resp = await api(`/api/conversations/${conv.id}/messages${q}`);
     const batch = resp.messages || [];
     for (const m of batch) {
+      // F4: نفك أولاً فترتفع m.type الحقيقي من المظروف (الخادم يخزّن "text")
+      const raw = await decryptMessage(m);
       let text;
       if (m.type === "file") {
-        const raw = await decryptMessage(m);
         try { text = "📎 " + (JSON.parse(raw)?.name || "ملف"); } catch { text = "📎 ملف"; }
       } else {
-        text = await decryptMessage(m);
+        text = raw;
       }
       out.push({ ...m, text });
     }

@@ -23,7 +23,8 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 | T9 | INFO | state.myKeys verify | ADDRESSED | — |
 | T10 | MED | No key pinning/rotation | **PARTIAL** | TOFU pins; no rotation UI |
 | T11 | MED | No per-conversation sequence → reorder / hidden deletion undetected | **MITIGATED (F1)** | عدّاد لكل (محادثة، مرسل، جهاز) في AAD v2 + `idx_msg_seq` + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37) |
-| T12 | MED | Lease of message timestamps & ciphertext sizes to the server (ordering, "who messaged when", short-message guessing) | **MITIGATED (F4)** | `time` العمود العام مُزاح عشوائياً ±5 أيام، الوقت الحقيقي داخل المظروف المشفّر `r4:` + حشو دلو (512/1024/4096/16384)، ترتيب العرض بالوقت الحقيقي، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
+| T12 | MED | Lease of message timestamps & ciphertext sizes to the server (ordering, "who messaged when", short-message guessing) | **MITIGATED (F4)** | `time` العمود العام مُزاح عشوائياً ±5 أيام، الوقت الحقيقي والنوع الحقيقي داخل المظروف المشفّر `r4:` + حشو دلو (512/1024/4096/16384)، ترتيب العرض بالوقت الحقيقي، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
+| T12b | MED | Message type leak (poll/location/file visible to server) | **MITIGATED (F4)** | الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي في `r4:` حقل `ty`؛ AAD v4 يربط الوسم الثابت `type:sealed`؛ `tests/type-hiding.test.js` (9) |
 
 ## T1 — Mitigation Detail
 
