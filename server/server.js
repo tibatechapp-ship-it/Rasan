@@ -38,6 +38,17 @@ const server = http.createServer(app);
 const IO_ORIGIN = process.env.ORIGIN || "*";
 const io = new Server(server, { cors: { origin: IO_ORIGIN }, maxHttpBufferSize: 1e6, pingTimeout: 30000 });
 
+// F4 (zero-metadata): إزاحة زمنية عشوائية ±5 أيام. العمود `time` (وما يُبثّ منه)
+// وقت «خارجي» مُزاح كي لا تكشف قاعدة البيانات — أو نسخة مسروقة منها — توقيت
+// الإرسال الفعلي. الوقت الحقيقي يُرسل مشفّراً داخل الحمولة (envelope) ويُحفظ في
+// `messages.real_time` لمسح رسائل المتلاشية وحدها. الترتيب بين الأجهزة يعيده
+// العميل بـreal_ts، والترقيم يعتمد (time, msg_num, id) بلا مسح كامل.
+const OUTER_JITTER_MS = 5 * 24 * 60 * 60 * 1000;
+function shiftOuterTime(realMs) {
+  const shifted = Math.round(realMs + (Math.random() * 2 - 1) * OUTER_JITTER_MS);
+  return shifted > 0 ? shifted : 1;
+}
+
 app.set("trust proxy", 1);
 app.use(security.securityHeaders);
 app.use(security.requireJson);
@@ -270,7 +281,9 @@ io.on("connection", (socket) => {
       }
     }
 
-    const time = Date.now();
+    const realTime = Date.now();
+    // F4: ما يُخزَّن/يُبثّ في `time` هو الوقت الخارجي المُزاح، لا الفعلي.
+    const time = shiftOuterTime(realTime);
     // F1: فتحة تسلسل مشغولة = إما إعادة محاولة لنفس الرسالة (نفس nonce) فتُقرّ
     // بالصف الأصلي، أو تصادم حقيقي (عميل أُعيد ضبطه / رسالة أُعيد ترتيبها) —
     // يُرفض صراحةً مع الرقم المتوقع كي يعيد العميل المزامنة بدل الكتابة العمياء.
@@ -309,7 +322,7 @@ io.on("connection", (socket) => {
     const aadVersion = hasRatchet ? 3 : hasSeq ? 2 : 1;
     let info;
     try {
-      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
+      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, real_time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, realTime, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
     } catch (e) {
       // إعادة إرسال نفس nonce (إعادة محاولة بعد انقطاع): الصف موجود — أرسل
       // إقراراً بالصف الأصلي بدل رسالة مكررة. أي خطأ آخر يُرفع كما هو.
@@ -355,7 +368,7 @@ io.on("connection", (socket) => {
           if (fs.existsSync(p)) fs.unlinkSync(p);
           db.prepare("DELETE FROM attachments WHERE id = ?").run(msg.attachmentId);
         }
-      }, ephemeral_ttl * 1000);
+      }, effTtl * 1000);
     }
   });
 
@@ -603,23 +616,57 @@ app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(req.params.id, req.user.id);
   if (!m) return res.status(403).json({ error: "forbidden" });
   // ترقيم صفحات التاريخ (P6 — نمط Telegram/WhatsApp «تحميل الأقدم»):
-  // افتراضياً آخر 100 رسالة صاعدة؛ ?before=<id> يعيد ما قبله أقدم، ?limit
-  // يسقف حتى 100 (خارج النطاق = افتراضي) — لا تعطيل ولا استعلام غير مقيد.
+  // افتراضياً آخر 100 رسالة صاعدة؛ ?limit يسقف حتى 100 (خارج النطاق = افتراضي).
+  //
+  // F4 (zero-metadata): `time` صار مُزاحاً ±5 أيام، فالترتيب عليه وحده ينكسر بين
+  // الأجهزة — لذلك الترتيب (time DESC, msg_num DESC, id DESC) والترقيم بمؤشر
+  // مركّب (keyset) على نفس الثلاثية، وهو بالضبط تعريف ترتيب الخادم فلا صفوف
+  // تُفلت ولا تتكرر. cursor الجديد: ?before_ts=<time>&before_num=<msgNum>&before_id=<id>
+  // (يُعاد للعميل في كل استجابة). ?before=<id> القديم يبقى مدعوماً للعملاء
+  // الأقدم فقط، ويرجع ترتيباً إجمالياً صحيحاً لكنه لا يعوّض الإزاحة بين الأجهزة.
   let limit = Number(req.query.limit);
   if (!Number.isInteger(limit) || limit < 1) limit = 100;
   if (limit > 100) limit = 100;
-  const before = Number(req.query.before);
-  const whereBefore = Number.isInteger(before) && before > 0 ? "AND m.id < ?" : "";
-  const params = Number.isInteger(before) && before > 0 ? [req.params.id, before] : [req.params.id];
-  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion, m.ratchet_pub AS ratchetPub, m.msg_num AS msgNum, m.pn, m.x3dh_hdr AS x3dhHdr FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
-  // has_more + oldestId: يعرف العميل هل يعرض زر «الأقدم» ومؤشر النداء التالي —
-  // بدون عدّ إضافي: امتلاء الصفحة = غالباً المزيد (تقريب مقبول لأرشيف المحادثات)
-  // وأدق من ذلك: قبلتّ إذا كانت أعلى الصفحة ليست أقدم رسالة في المحادثة.
-  const oldest = rows.length ? rows[0].id : null;
-  const hasMore = rows.length > 0 && !!db.prepare(`SELECT 1 FROM messages WHERE conversation_id = ? AND deleted = 0 AND id < ? LIMIT 1`).get(req.params.id, oldest);
+  const beforeTs = Number(req.query.before_ts);
+  const beforeNum = Number(req.query.before_num);
+  const beforeId = Number(req.query.before_id);
+  const hasKeyset = Number.isInteger(beforeTs) && beforeTs > 0 && Number.isInteger(beforeId) && beforeId > 0;
+  const legacyBefore = Number(req.query.before);
+  const hasLegacy = !hasKeyset && Number.isInteger(legacyBefore) && legacyBefore > 0;
+  // المفتاح المُطبَّع للعدّاد: msg_num غائب في رسائل v1/v2 (legacy) ⇒ -1 كي تبقى
+  // المقارنة كلية ومرتبة (كل صف له موضع واحد لا يتغير).
+  const numOf = Number.isInteger(beforeNum) ? beforeNum : -1;
+  const cmpSql = "COALESCE(m.msg_num, -1)";
+  const keysetSql = `(m.time < ? OR (m.time = ? AND ${cmpSql} < ?) OR (m.time = ? AND ${cmpSql} = ? AND m.id < ?))`;
+  let whereSql = "";
+  let params = [req.params.id];
+  if (hasKeyset) {
+    whereSql = "AND " + keysetSql;
+    params = [req.params.id, beforeTs, beforeTs, numOf, beforeTs, numOf, beforeId];
+  } else if (hasLegacy) {
+    whereSql = "AND m.id < ?";
+    params = [req.params.id, legacyBefore];
+  }
+  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion, m.ratchet_pub AS ratchetPub, m.msg_num AS msgNum, m.pn, m.x3dh_hdr AS x3dhHdr FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereSql} ORDER BY m.time DESC, ${cmpSql} DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
+  // hasMore = يوجد صف أقدم من رأس الصفحة بنفس تعريف الترتيب (استعلام واحد رخيص
+  // يستخدم idx_msg_conv_page) — لا عدّ كامل ولا تقريب.
+  let hasMore = false;
+  if (rows.length) {
+    const oldest = rows[0];
+    const oldestNum = Number.isInteger(oldest.msgNum) ? oldest.msgNum : -1;
+    hasMore = !!db.prepare(`SELECT 1 FROM messages m WHERE m.conversation_id = ? AND m.deleted = 0 AND ${keysetSql} LIMIT 1`).get(req.params.id, oldest.time, oldest.time, oldestNum, oldest.time, oldestNum, oldest.id);
+  }
+  // cursor للنداء التالي = رأس الصفحة الحالية (أقدم صف وصل للعميل).
+  const oldestRow = rows.length ? rows[0] : null;
   // تفاعلات الرسائل (P4) وأصوات الاستطلاعات (P5) مجمّعة لصفحة الرسائل الحالية —
   // ميتاداتا فقط بلا محتوى
-  res.json({ messages: interactions.attachPollVotes(interactions.attachReactions(rows)), hasMore, oldestId: oldest });
+  res.json({
+    messages: interactions.attachPollVotes(interactions.attachReactions(rows)),
+    hasMore,
+    oldestId: oldestRow ? oldestRow.id : null,
+    oldestTime: oldestRow ? oldestRow.time : null,
+    oldestNum: oldestRow ? (Number.isInteger(oldestRow.msgNum) ? oldestRow.msgNum : -1) : null,
+  });
 });
 
 // ===== F2: بندلات مفاتيح X3DH =====

@@ -274,7 +274,7 @@ describe('prekeys.js — بندل ونشر وابتداء جلسة', () => {
 describe('العقد المصدري — مسارات فعّالة لا تعليقات', () => {
   it('app.js: مسار ratchet في التشفير والفك، وبوابة إرسال واحدة', () => {
     expect(appSrc).toMatch(/aadVersion: 3/);
-    expect(appSrc).toMatch(/RasanRatchet\.encrypt\(session, plaintext/);
+    expect(appSrc).toMatch(/RasanRatchet\.encrypt\(session, envelope/);
     expect(appSrc).toMatch(/RasanRatchet\.decrypt\(session/);
     expect(appSrc).toMatch(/function hasSendKey\(\)/);
     expect(appSrc).toMatch(/RasanPrekeys\.initiatorSession/);

@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## 2026-12-13 — F4 (zero-metadata: توقيت/حجم + T12)
+
+- **إزاحة التوقيت الخارجي:** `server/server.js::shiftOuterTime` — كل `time` مخزَّن/مبثوث = الوقت الحقيقي ±5 أيام عشوائياً؛ لا `realTime` في أي حدث سوكيت أو استجابة REST.
+- **مظروف الوقت الحقيقي:** `web/crypto.js::wrapEnvelope`/`unwrapEnvelope` — `r4:{"v":1,"t":<ms>,"b":"<b64>","p":"<pad>"}`؛ الوقت الحقيقي والنوع داخل الحمولة المشفّرة؛ توافق خلفي كامل (أي نص لا يطابق يُعاد كما هو).
+- **حشو الدلو:** 512/1024/4096/16384 بايت (ثم مضاعفات 16K) ببايتات عشوائية تُهمَل عند الفك — إخفاء الحجم الفعلي إلا فئة خشنة.
+- **عمود `real_time`:** migration idempotent + backfill `real_time = time` + فهرس `idx_msg_conv_page(conversation_id, time DESC, msg_num DESC, id DESC)`؛ يستخدمه **فقط** مسح المتلاشية `COALESCE(real_time, time)` كي لا تموت الرسائل مبكراً/متأخراً بسبب الإزاحة.
+- **ترقيم صفحات keyset مركّب:** `ORDER BY time DESC, COALESCE(msg_num,-1) DESC, id DESC` ومؤشر `before_ts/before_num/before_id` (fallback `before=<id>` باقٍ).
+- **عرض وترتيب:** `web/seq.js::displayTime`/`compareForDisplay`/`sortForDisplay` (realTime → counter → msgNum → id)، والعميل يفك المظروف ويخزّن `m.realTime`.
+- **T12 MITIGATED** (threat model v2.3): النوع وتشفير DB على الجهاز ما زالا مكشوفين/غير منفّذين — معلن بصراحة.
+- **الاختبارات:** `tests/zero-metadata.test.js` جديد (21) + تحديث عقود `message-aad`/`message-seq`/`interactions`/`p6-contracts`/`ratchet-x3dh`؛ المجموع **564/564 (36 ملفاً)** و`bun test web/` **16/16**.
+
+
 ## 2026-12-12 — F2 (X3DH + Double Ratchet, T3 closed)
 
 - **X3DH:** `web/crypto.js` + `web/prekeys.js` (IK DH+signing, signed SPK, OPK pool, `x3dhInitiator`/`x3dhResponder`, SPK signature verify, TOFU IK mismatch reject, OPK exhaustion fallback).

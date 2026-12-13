@@ -321,7 +321,7 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
     expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId, senderId: state\.user\.id, senderDevice, type, nonce, counter \}\)/);
     expect(appSrc).toMatch(/RasanSeq\.setSendCounter\(seqState\(\), conversationId, senderDevice, counter\);/);
     // الحمولة تحمل الجهاز والعدّاد كي يبثّهما الخادم ويعيدها للفك
-    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2 \};/);
+    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2, realTime \};/);
   });
 
   it('العميل: كل مسار إرسال يمرّ عبر sealMessage (لا site يبني AAD بنفسه)', () => {
@@ -347,7 +347,8 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   it('العميل: التعديل يبني AAD v2 من صف الرسالة نفسه', () => {
     expect(appSrc).toMatch(/aadVersion === 2 && senderDevice && RasanSeq\.isValidCounter\(counter\)/);
     expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter \}\)/);
-    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(state\.activeKey, newText\.trim\(\), aad\)/);
+    // F4: التعديل يلفّ النص الجديد في مظروف قبل التشفير (الوقت يبقى مشفّراً)
+    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(state\.activeKey, editEnvelope, aad\)/);
   });
 
   it('العميل: المستقبل يصنّف كل وارد ويتجاهل المكرر ويطلب مزامنة عند الفجوة', () => {

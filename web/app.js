@@ -31,7 +31,7 @@ function isStarred(mid) { return state.starred.some((s) => s.mid === mid); }
 function toggleStar(m) {
   const idx = state.starred.findIndex((s) => s.mid === m.id);
   if (idx >= 0) state.starred.splice(idx, 1);
-  else state.starred.push({ convId: m.conversationId || state.activeConv?.id, mid: m.id, text: m.text || "", senderName: m.senderName || "", time: m.time || Date.now() });
+  else state.starred.push({ convId: m.conversationId || state.activeConv?.id, mid: m.id, text: m.text || "", senderName: m.senderName || "", time: RasanSeq.displayTime(m) || Date.now() });
   saveStarred();
 }
 function isArchived(cid) { return state.archived.includes(cid); }
@@ -110,11 +110,15 @@ async function sealMessage(key, plaintext, { conversationId, type }) {
   const nonce = RasanCrypto.newNonce();
   const senderDevice = await ensureDeviceId();
   const counter = RasanSeq.nextSendCounter(seqState(), conversationId, senderDevice);
+  // F4 (zero-metadata): الوقت الحقيقي يُلفّ داخل الحمولة المشفّرة — الخادم يخزّن
+  // ويبثّ وقتاً مُزاحاً ±5 أيام فقط. المظروف يبقي النص كما هو بعد الفك.
+  const realTime = Date.now();
+  const envelope = RasanCrypto.wrapEnvelope(plaintext, realTime);
   const session = ratchetSession();
   if (session) {
     // AAD v3: المفتاح العام للـratchet ورقم الرسالة داخل الوسم — أي تحريف
     // عليهما على الخادم يُفشل الفك (لا إعادة ترتيب ولا إعادة استهداف صامتة).
-    const out = await RasanRatchet.encrypt(session, plaintext, {
+    const out = await RasanRatchet.encrypt(session, envelope, {
       conversationId, senderId: state.user.id, senderDevice, type, nonce, counter,
     });
     // العدّاد يُحجز فوراً كما في v2: رسالتان متتاليتان لا تأخذان الرقم نفسه.
@@ -124,14 +128,15 @@ async function sealMessage(key, plaintext, { conversationId, type }) {
       ciphertext: out.ciphertext, iv: out.iv, nonce, senderDevice, counter, aadVersion: 3,
       ratchetPub: out.ratchetPub, msgNum: out.msgNum, pn: out.pn,
       x3dhHdr: state.activeConv?._x3dhHdr || null,
+      realTime,
     };
   }
   const aad = RasanCrypto.messageAadV2({ conversationId, senderId: state.user.id, senderDevice, type, nonce, counter });
-  const sealed = await RasanCrypto.encrypt(key, plaintext, aad);
+  const sealed = await RasanCrypto.encrypt(key, envelope, aad);
   // العدّاد يُحجز فوراً: رسالتان متتاليتان لا تأخذان الرقم نفسه حتى لو
   // بقيت الأولى في الطابور (وإلا صار الإرسال المتأخر تصادماً على الخادم).
   RasanSeq.setSendCounter(seqState(), conversationId, senderDevice, counter);
-  return { ...sealed, nonce, senderDevice, counter, aadVersion: 2 };
+  return { ...sealed, nonce, senderDevice, counter, aadVersion: 2, realTime };
 }
 // يبني AAD الرسالة بحسب الصيغة التي شُفّرت بها فعلاً: v3 للرسائل التي تحمل
 // رأس ratchet (aad_version = 3)، وv2 للجهاز+العدّاد، وv1 للصفوف القديمة —
@@ -609,6 +614,13 @@ async function connectSocket() {
         : undefined;
       try { text = await RasanCrypto.decrypt(state.activeKey, ciphertext, iv, aad); } catch (e) { console.error("edit decrypt failed:", e); return; }
     }
+    // F4: نص التعديل مظروف أيضاً — نفتحه، ونحدّث وقت ذاكرة الرسالة الحقيقي.
+    const envEdit = RasanCrypto.unwrapEnvelope(text);
+    text = envEdit.text;
+    if (Number.isFinite(envEdit.realTime)) {
+      const cached = state._msgCache.get(id);
+      if (cached) cached.time = envEdit.realTime;
+    }
     const span = el.querySelector(".text");
     if (span) span.textContent = text;
     const edited = el.querySelector(".edited");
@@ -1001,13 +1013,19 @@ async function openConversation(conv) {
   // يظهر فقط إن كان هناك تاريخ قبل ما حُمّل
   const msgsResp = await api(`/api/conversations/${conv.id}/messages`);
   state._oldestId = msgsResp.oldestId ?? (msgsResp.messages[0]?.id ?? null);
+  // F4: مؤشر صفحة مركّب (وقت خارجي، عدّاد، معرّف) يطابق ORDER BY الخادم —
+  // الترتيب الداخلي للعرض بعد ذلك بـrealTime من المظروف.
+  state._oldestCursor = msgsResp.oldestId
+    ? { ts: Number(msgsResp.oldestTime) || 0, num: Number.isInteger(msgsResp.oldestNum) ? msgsResp.oldestNum : -1, id: msgsResp.oldestId }
+    : null;
   state._hasMore = !!msgsResp.hasMore;
   updateLoadOlder();
   // F1: بذر العدّادات من الواقع أولاً — أعلى أرقام موجودة فعلاً على الخادم
   // (استئناف آمن بعد إعادة تحميل أو بعد رفض bad_counter) قبل رسم أي رسالة
   await ensureDeviceId();
   seedSeqFromHistory(msgsResp.messages);
-  for (const m of msgsResp.messages) {
+  // F4: الترتيب المعروض يُصحّح إزاحة الوقت — الخادم رتّب على outer_ts المُزاح.
+  for (const m of RasanSeq.sortForDisplay(msgsResp.messages)) {
     if (m.type === "file") {
       const text = await decryptMessage(m);
       try { appendFileMessage(m, JSON.parse(text)); } catch { appendMessage({ ...m, text: "📎 ملف" }); }
@@ -1039,12 +1057,18 @@ async function loadOlder() {
   const btn = $("load-older");
   if (btn) btn.disabled = true;
   try {
-    const resp = await api(`/api/conversations/${conv.id}/messages?before=${state._oldestId}&limit=50`);
+    // F4: keyset مركّب يمنع إفلات/تكرار الصفوف عند تعادل أو إزاحة الأوقات.
+    // fallback إلى ?before=<id> يبقى للتوافق مع صفحات قديمة/خادم أقدم.
+    const c = state._oldestCursor;
+    const qs = c && c.ts > 0
+      ? `?before_ts=${c.ts}&before_num=${Number.isInteger(c.num) ? c.num : -1}&before_id=${c.id}&limit=50`
+      : `?before=${state._oldestId}&limit=50`;
+    const resp = await api(`/api/conversations/${conv.id}/messages${qs}`);
     if (state.activeConv?.id !== conv.id) return; // بدّل المحادثة أثناء الجلب
     seedSeqFromHistory(resp.messages); // F1: صفحات أقدم قد تحمل أجهزة لم نرها بعد
     const box = $("messages");
     const prevHeight = box.scrollHeight;
-    for (const m of resp.messages) {
+    for (const m of RasanSeq.sortForDisplay(resp.messages)) {
       if (m.type === "file") {
         const text = await decryptMessage(m);
         try { appendFileMessage(m, JSON.parse(text), { prepend: true }); } catch { appendMessage({ ...m, text: "📎 ملف" }, { prepend: true }); }
@@ -1056,6 +1080,9 @@ async function loadOlder() {
     // حفظ موضع التمرير: الارتفاع زاد بقدر المحتوى المُدرج — نزح التمرير بنفس القدر
     box.scrollTop = box.scrollHeight - prevHeight;
     if (resp.messages.length) state._oldestId = resp.messages[0].id;
+    state._oldestCursor = resp.oldestId
+      ? { ts: Number(resp.oldestTime) || 0, num: Number.isInteger(resp.oldestNum) ? resp.oldestNum : -1, id: resp.oldestId }
+      : null;
     state._hasMore = !!resp.hasMore;
     updateLoadOlder();
   } catch (err) { showToast(translateErr(err.message), "error"); }
@@ -1105,7 +1132,7 @@ async function bootstrapRatchet(m) {
   return session;
 }
 
-async function decryptMessage(m) {
+async function decryptRawMessage(m) {
   const convId = m.conversationId || state.activeConv?.id;
   // AAD: يُشتق من بيانات الرسالة نفسها (محادثة/مرسل/نوع/nonce) — أي عبث بهذه
   // الحقول على الخادم أو في النقل يجعل الفك يفشل بدل إظهار نص مزيّف.
@@ -1141,6 +1168,16 @@ async function decryptMessage(m) {
   } catch { return "🔒"; }
 }
 
+// F4: الفك يعيد النص الخام ثم يفتح المظروف (إن وُجد) — التوقيت الحقيقي يُخزَّن
+// على كائن الرسالة (m.realTime) للعرض والترتيب، ولا يخرج من الجهاز أبداً.
+// أي نص ليس مظروفاً (رسائل ما قبل F4، أو نص فشل فكّه "🔒") يُعاد كما هو.
+async function decryptMessage(m) {
+  const raw = await decryptRawMessage(m);
+  const env = RasanCrypto.unwrapEnvelope(raw);
+  if (Number.isFinite(env.realTime) && env.realTime > 0) m.realTime = env.realTime;
+  return env.text;
+}
+
 function appendMessage(m, opts) {
   const div = document.createElement("div");
   div.className = "msg " + (m.senderId === state.user.id ? "mine" : "other");
@@ -1149,12 +1186,14 @@ function appendMessage(m, opts) {
   const b = document.createElement("b"); b.textContent = m.senderName;
   const span = document.createElement("span"); span.className = "text"; span.textContent = m.text;
   const edited = document.createElement("em"); edited.className = "edited"; edited.textContent = m.edited_at ? t("edited") : "";
-  const small = document.createElement("small"); small.textContent = new Date(m.time).toLocaleTimeString(state.locale, { hour: "2-digit", minute: "2-digit" });
+  // F4: عرض الوقت من التوقيت الحقيقي داخل المظروف (m.time صار مُزاحاً ±5 أيام).
+  const shownTime = RasanSeq.displayTime(m);
+  const small = document.createElement("small"); small.textContent = new Date(shownTime).toLocaleTimeString(state.locale, { hour: "2-digit", minute: "2-digit" });
 
   div.append(b);
 
   // ذاكرة النصوص المفكوكة (P4): للردود والبحث والمحفوظات — محلية فقط
-  if (m.id != null) state._msgCache.set(m.id, { text: m.text || "", senderName: m.senderName || "", time: m.time || 0, type: m.type || "text", conversationId: m.conversationId });
+  if (m.id != null) state._msgCache.set(m.id, { text: m.text || "", senderName: m.senderName || "", time: shownTime, type: m.type || "text", conversationId: m.conversationId });
   if (m.reactions) state._reactions.set(m.id, m.reactions);
   if (m.pollVotes) state._pollVotes.set(m.id, m.pollVotes); // P5: أصوات الاستطلاعات من الخادم
 
@@ -1490,13 +1529,16 @@ async function editMessage(m) {
   if (!hasSendKey() || !state.activeConv) return;
   const convId = state.activeConv.id;
   const session = await loadRatchetSession(convId, m.senderDevice);
+  // F4: نص التعديل يبقى مظروفاً كذلك — التوقيت الحقيقي لوقت التعديل يعيش
+  // مشفّراً، والخادم يرى الحمولة فقط بلا وقت حقيقي.
+  const editEnvelope = RasanCrypto.wrapEnvelope(newText.trim(), Date.now());
   if (isRatchetMessage(m) || session) {
     if (!session) return;
     // F2: التعديل = مفتاح رسالة جديد في نفس السلسلة. الرقم (msgNum) جديد
     // ومفتاحه لم يُستهلك؛ لكن counter/جهاز المرسل يبقيان كما في الصف لأن
     // AAD يُبنى من قيم الخادم المحفوظة (لا نغيّر هوية الرسالة بالتعديل).
     const nonce = RasanCrypto.newNonce();
-    const out = await RasanRatchet.encrypt(session, newText.trim(), {
+    const out = await RasanRatchet.encrypt(session, editEnvelope, {
       conversationId: convId, senderId: state.user.id, senderDevice: m.senderDevice,
       type: m.type, nonce, counter: m.counter,
     });
@@ -1508,7 +1550,7 @@ async function editMessage(m) {
     return;
   }
   const aad = messageAadFor(m);
-  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, newText.trim(), aad);
+  const { ciphertext, iv } = await RasanCrypto.encrypt(state.activeKey, editEnvelope, aad);
   state.socket.emit("message:edit", { messageId: m.id, ciphertext, iv });
 }
 
@@ -2057,9 +2099,12 @@ $("logout").addEventListener("click", () => { localStorage.removeItem("rasan_tok
 // فقط كما في العرض العادي: لا مسار جديد للنصوص ولا نقطة نزيف.
 async function gatherHistory(conv, onProgress) {
   const out = [];
+  let cursor = null; // {ts,num,id} — keyset مركّب كما في loadOlder (F4)
   let before = null;
   for (;;) {
-    const q = before ? `?before=${before}&limit=100` : "?limit=100";
+    const q = cursor && cursor.ts > 0
+      ? `?before_ts=${cursor.ts}&before_num=${Number.isInteger(cursor.num) ? cursor.num : -1}&before_id=${cursor.id}&limit=100`
+      : (before ? `?before=${before}&limit=100` : "?limit=100");
     const resp = await api(`/api/conversations/${conv.id}/messages${q}`);
     const batch = resp.messages || [];
     for (const m of batch) {
@@ -2074,10 +2119,14 @@ async function gatherHistory(conv, onProgress) {
     }
     if (onProgress) onProgress(out.length);
     if (!resp.hasMore || !batch.length) break;
+    cursor = resp.oldestId
+      ? { ts: Number(resp.oldestTime) || 0, num: Number.isInteger(resp.oldestNum) ? resp.oldestNum : -1, id: resp.oldestId }
+      : null;
     before = resp.oldestId ?? batch[batch.length - 1]?.id;
-    if (!before) break; // حارس دوران — الخادم بلا oldestId يعني نهاية التاريخ
+    if (!cursor && !before) break; // حارس دوران — الخادم بلا oldestId يعني نهاية التاريخ
   }
-  return out.reverse(); // الصفحات حديثة→قديمة؛ الرفع يجعلها زمنياً تصاعدياً
+  // F4: الترتيب النهائي بتوقيت المظروف الحقيقي (ليس outer_ts المُزاح)
+  return RasanSeq.sortForDisplay(out);
 }
 
 $("export-btn")?.addEventListener("click", () => {
@@ -2228,7 +2277,7 @@ function appendFileMessage(m, meta, opts) {
   const dur = meta.durationMs ? ` — ${Math.floor(meta.durationMs / 60000)}:${String(Math.round((meta.durationMs % 60000) / 1000)).padStart(2, "0")}` : "";
   const att = document.createElement("div"); att.className = "attachment";
   att.innerHTML = `<div class="file-card"><span class="icon">${isVoice ? "🎤" : "⏳"}</span><div class="meta"><b>${isVoice ? "مذكرة صوتية" : escapeHtml(meta.filename)}</b><small>${formatSize(meta.size)}${isVoice ? dur : " — جاري التحميل..."}</small></div></div>`;
-  const small = document.createElement("small"); small.textContent = new Date(m.time).toLocaleTimeString(state.locale, { hour: "2-digit", minute: "2-digit" });
+  const small = document.createElement("small"); small.textContent = new Date(RasanSeq.displayTime(m)).toLocaleTimeString(state.locale, { hour: "2-digit", minute: "2-digit" });
 
   div.append(b, att, small);
   if (opts?.prepend) {

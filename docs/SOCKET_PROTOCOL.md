@@ -1,7 +1,7 @@
 # بروتوكول السوكيت (socket.io) — الأحداث ذات الصلة بالرسائل
 
 مرجع مختصر للأحداث ذات الصلة بالرسائل: AAD/nonce (T2)، رقم التسلسل لكل جهاز (T11)،
-وF2 forward secrecy (X3DH + Double Ratchet, T3).
+F2 forward secrecy (X3DH + Double Ratchet, T3)، وF4 إخفاء التوقيت/الحجم (T12).
 المصدر التنفيذي: `server/server.js` و`web/app.js`/`web/crypto.js`/`web/ratchet.js`/`web/prekeys.js`،
 والاختبارات `tests/message-aad.test.js`, `tests/message-seq.test.js`, `tests/ratchet-x3dh.test.js`,
 `tests/x3dh.test.js`, `tests/prekeys.test.js`, `tests/message-aad-v3.test.js`.
@@ -30,6 +30,13 @@
 - `senderDevice` + `counter`: رقم تسلسل لكل (محادثة، مرسل، جهاز) يبدأ من 1 (T11).
 - حقول ratchet: `ratchetPub` = مفتاح DH العلني الحالي للمرسل، `msgNum` = رقم الرسالة داخل السلسلة، `pn` = طول السلسلة السابقة، `x3dhHdr` = رأس X3DH لأول رسائل الاتصال (يحمل `ik/ek/spkId/opk/device`) ويستمر حتى يثبت الاستلام.
 - الخادم يخزن/يعيد هذه الحقول كما هي ولا يراها كنص واضح؛ لا يملك مفاتيح خاصة.
+- **`time` ليس الوقت الحقيقي (F4/T12):** الخادم يزيحه عشوائياً ±5 أيام
+  (`shiftOuterTime`). الوقت الحقيقي يُرسَل **داخل** `ciphertext` كمظروف
+  `r4:{"v":1,"t":<ms>,"b":"<b64>","p":"<pad>"}` ويفكّه العميل فقط؛ لا حقول `realTime`
+  في أي حدث سوكيت ولا في أي استجابة REST. الحمولة محشوّة إلى 512/1024/4096/16384 بايت
+  قبل التشفير (فئة حجم خشنة بدل الطول الفعلي).
+- **الترتيب المعروض** يقوم على الوقت الحقيقي بعد الفك: `web/seq.js::displayTime` /
+  `sortForDisplay` (realTime → counter → msgNum → id). لا تعتمد على `time` الوارد.
 
 ## `message:ack` (خادم → المرسل فقط)
 

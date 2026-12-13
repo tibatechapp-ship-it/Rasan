@@ -21,9 +21,12 @@ const { db, UPLOAD_DIR } = require("./db");
 
 function sweepEphemeral({ io } = {}) {
   const now = Date.now();
+  // F4 (zero-metadata): `time` صار وقتاً خارجياً مُزاحاً ±5 أيام — حساب الانتهاء
+  // عليه يجعل رسالة «ساعة» تعيش خمسة أيام أو تختفي فوراً. عمر المتلاشية يُحسب
+  // دائماً على `real_time` (COALESCE للمصفوفات القديمة قبل الترحيل).
   const expired = db
     .prepare(`SELECT id, conversation_id, attachment_id FROM messages
-              WHERE ephemeral_ttl > 0 AND deleted = 0 AND time + ephemeral_ttl * 1000 < ?`)
+              WHERE ephemeral_ttl > 0 AND deleted = 0 AND COALESCE(real_time, time) + ephemeral_ttl * 1000 < ?`)
     .all(now);
   for (const row of expired) {
     // DELETE الصريح يقوم زناد trg_msg_reactions_on_delete بتنظيف التفاعلات

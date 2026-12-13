@@ -33,11 +33,12 @@
 
 | القدرة | الدليل القابل للتحقق |
 |---|---|
-| **478 اختباراً زمنياً أخضر** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** + الجوال `flutter test` = **47/47** + E2E Playwright = **3/3** رحلة زائر كاملة |
+| **580 اختباراً زمنياً أخضر (خادم+ويب)** | الخادم `vitest run` = **564/564** (36 ملفاً) + وحدات الويب `bun test web/` = **16/16** + الجوال `flutter test` + E2E Playwright في CI |
 | CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
-| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (conversationId + senderId + type + nonce عشوائي، وقيد UNIQUE في القاعدة يمنع إعادة البث) — موثق في [SECURITY.md](SECURITY.md). **بصراحة:** لا forward secrecy لكل رسالة (مفاتيح ثابتة-ثابتة؛ Double Ratchet على خارطة MLS) |
+| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (AAD v3 يربط conversationId + senderId + device + counter + ratchet/nonce) + **X3DH وDouble Ratchet (T3)** + عدّاد مفاتيح لكل رسالة — موثق في [SECURITY.md](SECURITY.md) و[threat model](docs/security/threat-model-rasan.md). **بصراحة:** الرسائل القديمة v1/v2 تبقى بلا forward secrecy؛ `server/group_keys.js` بنية مستوحاة من MLS لا RFC 9420 |
 | بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD، و`senderDevice`/`counter` (AAD v2) + `message:rejected{bad_counter}` |
 | رقم تسلسل يكشف الحجب والإعادة | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t11--per-conversation-sequence-reorder--hidden-deletion-mitigated--f1) — **T11 MITIGATED**: عدّاد لكل (محادثة، مرسل، جهاز) داخل AAD v2 + `idx_msg_seq` فريد + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37 اختباراً) |
+| إخفاء التوقيت والحجم | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t12--timestamp--size-metadata-mitigated--f4) — **T12 MITIGATED**: `time` مُزاح ±5 أيام، الوقت الحقيقي داخل مظروف مشفّر `r4:` + حشو دلو 512/1K/4K/16K، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
 | ترحيل القاعدة | [docs/MIGRATION.md](docs/MIGRATION.md) — تغييرات المخطط التلقائية (بدءاً من M1: أعمدة seq + backfill + فهرس)، والتحقق بعد النشر والتراجع |
 | قائمة فحص ميداني | [docs/FIELD_CHECKLIST.md](docs/FIELD_CHECKLIST.md) — **25 بنداً على أجهزة حقيقية** (8 أقسام، كل بند مُرسّخ لاختباره الآلي) بحرس CI يمنع الانزياح والنتائج المصطنعة — النتائج تُسجل في CHANGELOG عند التنفيذ |
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |

@@ -407,6 +407,29 @@ try {
 } catch (e) {
   console.error("ratchet index:", e.message);
 }
+// real_time (F4 — zero-metadata): الخادم يخزّن في `time` وقتاً **مُزاحاً** عشوائياً
+// (±5 أيام) حتى لا تكشف قاعدة البيانات (أو نسخة مسروقة منها) توقيت الإرسال
+// الحقيقي، ويحفظ الوقت الفعلي في `real_time` لمسح المتلاشية وحده. الفصل ضروري:
+// لو حُسب TTL على الوقت المُزاح لعاشت رسالة «ساعة» خمسة أيام أو اختفت فوراً.
+// الصفوف القديمة تُرحّل مرة واحدة (real_time = time) — idempotent.
+try {
+  db.exec("ALTER TABLE messages ADD COLUMN real_time INTEGER");
+} catch (e) {
+  if (!String(e.message).includes("duplicate column name")) throw e;
+}
+try {
+  // تعبئة مرة واحدة فقط: WHERE real_time IS NULL يجعل التحديث بلا أثر عند التكرار.
+  db.exec("UPDATE messages SET real_time = time WHERE real_time IS NULL");
+} catch (e) {
+  console.error("real_time backfill:", e.message);
+}
+// فهرس الصفحات (F4): ترتيب الخادم صار (time DESC, msg_num DESC, id DESC) —
+// فهرس مطابق يبقي الترقيم بمؤشر (keyset) بلا مسح كامل للجدول.
+try {
+  db.exec("CREATE INDEX IF NOT EXISTS idx_msg_conv_page ON messages(conversation_id, time DESC, msg_num DESC, id DESC)");
+} catch (e) {
+  console.error("page index:", e.message);
+}
 // ترقية صريحة: كل المحادثات القائمة (بما فيها DM قديمة) تصبح ratchet-capable
 // افتراضياً. العميل يقرأ 0 فقط كتعطيل صريح؛ غياب صف = مفعّل.
 try {

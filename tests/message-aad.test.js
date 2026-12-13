@@ -133,7 +133,9 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
     // F1: الرسائل الجديدة تُشفّر بـAAD v2 (جهاز + عدّاد) — انظر tests/message-seq.test.js
     // لمسار v1 القديم (aad_version = 1) الذي يبقى للصفوف السابقة.
     expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId, senderId: state\.user\.id, senderDevice, type, nonce, counter \}\)/);
-    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(key, plaintext, aad\)/);
+    // F4: النص الحقيقي يُلفّ في مظروف (وقت حقيقي مشفّر) ثم يُشفّر — الخادم لا يرى التوقيت.
+    expect(appSrc).toMatch(/const envelope = RasanCrypto\.wrapEnvelope\(plaintext, realTime\)/);
+    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(key, envelope, aad\)/);
   });
 
   it('كل مسار إرسال يُمرّر nonce في الحمولة', () => {
@@ -149,11 +151,13 @@ describe('عقد مصدري — nonce في كل مسار إرسال/فك', () =>
     expect(payloads.length).toBeGreaterThanOrEqual(4);
     for (const p of payloads) expect(p).toMatch(/\.\.\.sealed/);
     // والمصدر الوحيد للحقول هو sealMessage نفسه
-    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2 \};/);
+    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2, realTime \};/);
   });
 
   it('التعديل يبني AAD من هوية الرسالة نفسها', () => {
-    expect(appSrc).toMatch(/const aad = messageAadFor\(m\);\s*\n\s*const \{ ciphertext, iv \} = await RasanCrypto\.encrypt\(state\.activeKey, newText\.trim\(\), aad\);/);
+    // F4: نص التعديل مظروف أيضاً — AAD يبقى هوية الصف، والمظروف يحمل وقت التعديل.
+    expect(appSrc).toMatch(/const editEnvelope = RasanCrypto\.wrapEnvelope\(newText\.trim\(\), Date\.now\(\)\)/);
+    expect(appSrc).toMatch(/const aad = messageAadFor\(m\);\s*\n\s*const \{ ciphertext, iv \} = await RasanCrypto\.encrypt\(state\.activeKey, editEnvelope, aad\);/);
   });
 
   it('الفك يمرّر aad ولا يوجد decrypt للرسائل بلا AAD', () => {
