@@ -272,7 +272,13 @@ function flushOutbox() {
 applyI18n(state.locale);
 
 // ===== IndexedDB =====
+// F4: القيم الحساسة (مفتاح الهوية/القصص) تُشفّر قبل الكتابة وتُفكّ بعد القراءة —
+// تفريغ IndexedDB وحده لا يكشف المفاتيح الخاصة. غير الحساس (deviceId) يبقى نصاً.
+const _atRest = (k) => typeof RasanAtRest !== "undefined" && RasanAtRest.isSensitive(k);
 async function idbPut(key, val) {
+  if (_atRest(key)) {
+    try { val = await RasanAtRest.sealJson(key, val); } catch (e) { console.error("at-rest seal failed:", e); }
+  }
   return new Promise((res, rej) => {
     const req = indexedDB.open("rasan", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
@@ -284,7 +290,18 @@ async function idbGet(key) {
   return new Promise((res, rej) => {
     const req = indexedDB.open("rasan", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
-    req.onsuccess = () => { const tx = req.result.transaction("kv", "readonly"); const g = tx.objectStore("kv").get(key); g.onsuccess = () => res(g.result); g.onerror = () => rej(g.error); };
+    req.onsuccess = () => {
+      const tx = req.result.transaction("kv", "readonly");
+      const g = tx.objectStore("kv").get(key);
+      g.onsuccess = async () => {
+        let v = g.result;
+        if (_atRest(key) && v != null) {
+          try { v = await RasanAtRest.openJson(key, v); } catch (e) { console.error("at-rest open failed:", e); v = null; }
+        }
+        res(v);
+      };
+      g.onerror = () => rej(g.error);
+    };
     req.onerror = () => rej(req.error);
   });
 }
