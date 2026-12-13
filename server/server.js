@@ -28,7 +28,7 @@ const ephemeral = require("./ephemeral");
 // صفحة التجربة العامة (P7 — أسبوع 2 من خارطة المنتَجة): حسابات زوار + مسح دوري
 const demo = require("./demo");
 // بنية MLS (أسبوع 3 من خارطة المنتَجة — روح RFC 9420): إبوكات + أغلفة إفيمرالية
-const mls = require("./mls");
+const groupKeys = require("./group_keys");
 const { createAgentXRouter } = require("./agentx");
 
 const app = express();
@@ -57,7 +57,7 @@ app.use("/api", moderation.createRouter({ authRequired, io }));
 app.use("/api", interactions.createRouter({ authRequired, io }));
 app.use("/api", privacy.createRouter({ authRequired, io })); // P6: ttl + accept/decline
 app.use("/api", demo.createRouter({ signToken, io })); // P7: جلسة الزائر + حالة الصفحة
-app.use("/api", mls.createRouter({ authRequired, io })); // أسبوع 3: إبوكات MLS + الأغلفة الإفيمرالية
+app.use("/api", groupKeys.createRouter({ authRequired, io })); // أسبوع 3: إبوكات مفاتيح المجموعة المستوحاة من MLS (ليست RFC 9420) + الأغلفة الإفيمرالية
 // AgentX: consent-gated handoff. Disabled unless RASAN_AGENTX_ENABLED=true.
 // Stage B: per-message consent token (minted by /api/assistant/consent, consumed
 // by /api/assistant/respond). Scope is server-owned: read from conversation_ai
