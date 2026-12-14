@@ -131,7 +131,8 @@ describe('عقد الإشارات في server.js — تكامل بلا كسر', 
 
   it('مسار المكالمات الثنائية في server.js لم يُعدَّل — اختبارات calls.test.js تظل صحيحة', () => {
     // نفس التأكيدات الجوهرية في calls.test.js ما تزال تنطبق حرفياً
-    expect(server).toMatch(/const callBusy = new Map\(\)/);
-    expect(server).toMatch(/if \(callBusy\.has\(uid\)\) return;/);
+    // F7: callBusy خريطة وحدة callpairs المشتركة — نفس المرجع للجماعية
+    expect(server).toMatch(/const callBusy = callPairs\.map;/);
+    expect(server).toMatch(/if \(callBusy\.has\(uid\)\) \{ socket\.emit\("call:busy", \{ self: true \}\); return; \}/);
   });
 });

@@ -105,11 +105,21 @@ window.RasanCalls = (() => {
     return JSON.parse(dec(pt));
   }
 
-  // بصمة DTLS من SDP — تُقارن عند الطرفين كحماية إضافية داخل المظروف نفسه.
+  // بصمة DTLS من SDP.
   function dtlsFingerprint(sdp) {
     const m = /a=fingerprint:([A-Za-z0-9-]+)\s+([0-9A-Fa-f:]+)/.exec(String(sdp || ''));
     if (!m) return null;
     return `${m[1].toLowerCase()} ${m[2].toUpperCase()}`;
+  }
+
+  // F7: مطابقة البصمة المختومة داخل المظروف مع البصمة الفعلية للـSDP الذي
+  // سيُطبَّق فعلاً. ليست مرساة ثقة مستقلة (المرساة هي المظروف نفسه) بل قفل
+  // اتساق: يمنع تطبيق SDP لا يطابق ما خُتم، ويرفض مظروفاً بلا بصمة (تخفيض).
+  function fingerprintMatches(sdp, fp) {
+    const want = String(fp || '').trim().toLowerCase();
+    if (!want) return false;
+    const got = dtlsFingerprint(sdp);
+    return !!got && got.toLowerCase() === want;
   }
 
   // هل المكالمات مسموحة على هذا الأصل؟ onion ⇒ لا (WebRTC يكشف IP).
@@ -122,7 +132,7 @@ window.RasanCalls = (() => {
     }
   }
 
-  return { callKey, newSalt, sealSignal, openSignal, dtlsFingerprint, callsAllowed, PREFIX, SALT_BYTES };
+  return { callKey, newSalt, sealSignal, openSignal, dtlsFingerprint, fingerprintMatches, callsAllowed, PREFIX, SALT_BYTES };
 })();
 
 // Node/test export (no-op in browser)

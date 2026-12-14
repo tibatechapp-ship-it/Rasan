@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## 2026-12-14 — F7 (تشديد المكالمات: انشغال بـTTL + إجابة مزدوجة + تثبيت بصمة)
+
+- **TTL للاقتران:** وحدة نقية جديدة `server/callpairs.js` — `createCallPairs({ttlMs = 120s})` بـ`set/touch/clear/sweep/has/get`؛ `server/server.js` يستبدل `new Map()` ويكنس كل 30 ثانية (`unref`). عرض رنّ منتهي أو جهاز معلّق لم يعد يشغل المستخدم إلى الأبد.
+- **لا إسقاط صامت:** offer من متصل مشغول يردّ عليه `call:busy {self:true}` بدل `return` صامت.
+- **إجابة مزدوجة (تعدد الأجهزة):** أول `call:answer` يفوز ويرسل `call:end {reason:"answered_elsewhere"}` لبقية أجهزة المستجيب نفسه فقط؛ العميل يعرض `callAnsweredElsewhere` بدل "انتهت المكالمة".
+- **تثبيت بصمة DTLS:** `web/calls.js::fingerprintMatches` (تصدير جديد) يقارن بصمة `a=fingerprint` في SDP المطبَّق مع البصمة داخل المظروف؛ `web/app.js` يفحصها قبل `setRemoteDescription` عند المتصل (من الإجابة) والمستجيب (من العرض المخزَّن) ويرفض `dtls fingerprint mismatch`.
+- **مهل الرنين تبلّغ الخادم:** كلا مهلات العميل ترسل `call:end` قبل `teardownCall()` — لا اقتران يتيم عند الخادم.
+- **اختبارات:** `tests/calls-hardening.test.js` جديد (22 — سلوكية callpairs: TTL/كنس/تجديد/عدم دهس إعادة اقتران + بصمة WebCrypto حقيقية + عقود الربط) و`tests/calls.test.js`/`tests/groupcalls.test.js` محدَّثان للعقد الجديد. المجموع **689/689** (48 ملفاً) + `bun test web/` 16/16.
+- **توثيق:** قسم `call:*` في `docs/SOCKET_PROTOCOL.md` يوثّق TTL و`self:true` و`answered_elsewhere` وتثبيت البصمة (حدودها بصراحة: قفل اتساق لا مرساة ثقة ثانية).
+
 ## 2026-12-14 — F6 (مكالمات E2EE: إشارات مظروفة + T14)
 
 - **مظروف الإشارة:** `web/calls.js` (RasanCalls) — `callKey` يشتق AES-GCM-256 من `HKDF-SHA256(ECDH(هويتي الطرفين), salt, "rasan-call-v1|conv:<id>")`؛ `sealSignal`/`openSignal` ينتجان `c1:<iv>.<ct>` بـAAD يربط `conv|from|to|kind`؛ `dtlsFingerprint` يستخرج بصمة DTLS من SDP داخل المظروف؛ `callsAllowed` يمنع المكالمات على `.onion`.

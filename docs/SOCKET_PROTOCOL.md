@@ -102,11 +102,29 @@ F2 forward secrecy (X3DH + Double Ratchet, T3)، وF4 إخفاء التوقيت/
 - `call:offer` — يتطلب `sealed` + `salt` (16 بايت base64) + عضوية الطرفين.
 - `call:answer` — `{ "toUserId": 7, "sealed": "c1:iv.ct" }` (بعد اقتران قائم).
 - `call:ice` — `{ "toUserId": 7, "sealed": "c1:iv.ct" }` (مظروف مرشح ICE).
-- `call:end` / `call:reject` — بلا حمولة، ينهيان الاقتران.
+- `call:end` / `call:reject` — ينهيان الاقتران؛ `call:end` يقبل حمولة
+  اختيارية `{ reason: "answered_elsewhere" }` (F7).
 
 **الخادم → المستقبل**: نفس المظروف + `from` وأحياناً `fromName`/`fromPub`
 (مفتاح الهوية العام للطرف المتصل، لاشتقاق مفتاح المكالمة وفحص TOFU) +
 `call:busy` / `call:unavailable` / `call:error {reason:"forbidden"}`.
+
+**F7 — متانة الاقتران (لا تغيير في المظروف):**
+
+- **TTL للاقتران:** خريطة الانشغال تُدار بـ`server/callpairs.js`
+  (`CALL_PAIR_TTL_MS = 120s`) مع كنس كل 30 ثانية (`unref`). عرض رنّ 45ث
+  ينتهي تلقائياً → لا انشغال دائم بعد تعليق جهاز. كل `answer`/`ice` يجدّد
+  الطابع الزمني للمكالمة الحيّة. إدخالات مكالمة المجموعة `{peer:null}`
+  محصّنة من الكنس.
+- **انشغال المتصل:** offer من مستخدم مشغول → `call:busy {self:true}` له هو
+  بدل الإسقاط الصامت.
+- **إجابة مزدوجة (تعدد أجهزة):** أول `call:answer` يفوز؛ بقية أجهزة
+  المستجيب نفسه تستقبل `call:end {reason:"answered_elsewhere"}` ويعرض
+  العميل رسالة مخصصة (لا "انتهت المكالمة").
+- **تثبيت بصمة DTLS:** العميل يقارن بصمة `a=fingerprint` في SDP المطبَّق
+  مع البصمة التي وصلت **داخل** المظروف (`fingerprintMatches`)، ويرفض أي
+  اختلاف قبل `setRemoteDescription`. هذا قفل اتساق على ما وقّعه الطرف
+  الآخر؛ الثقة تبقى في المظروف نفسه (TOFU على `fromPub`).
 
 **حدود**: SDP مظروف ≤ 32KB، ICE مظروف ≤ 4KB، محدد معدل 120 إشارة/10ث
 لكل اتصال. لا تخزين ولا صفوف DB. على `.onion` تُمنع المكالمات في العميل
