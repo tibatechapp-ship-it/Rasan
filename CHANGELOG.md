@@ -6,7 +6,8 @@
 
 ## 2026-12-14 — F7 (تشديد المكالمات: انشغال بـTTL + إجابة مزدوجة + تثبيت بصمة)
 
-- **TTL للاقتران:** وحدة نقية جديدة `server/callpairs.js` — `createCallPairs({ttlMs = 120s})` بـ`set/touch/clear/sweep/has/get`؛ `server/server.js` يستبدل `new Map()` ويكنس كل 30 ثانية (`unref`). عرض رنّ منتهي أو جهاز معلّق لم يعد يشغل المستخدم إلى الأبد.
+- **TTL للاقتران:** وحدة نقية جديدة `server/callpairs.js` — `createCallPairs({ttlMs = 120s})` بـ`set/touch/confirm/clear/sweep/has/get`؛ `server/server.js` يستبدل `new Map()` ويكنس كل 30 ثانية (`unref`). عرض رنّ منتهي أو جهاز معلّق لم يعد يشغل المستخدم إلى الأبد.
+- **F7.1 (نتيجة المراجعة) — الاقتران المؤكَّد مُعفى من TTL:** `confirm()` يُستدعى عند ترحيل `call:answer` ويضع `confirmed:true` على الطرفين؛ `sweep` يتخطى المؤكد. سابقاً كان الزوج الحي يُكنس بعد 120ث من نهاية trickle ICE → بوابة الانشغال تسقط و`call:end` لا يُرحَّل. التحرير الآن فقط بـend/reject/disconnect، والرنين المهجور يبقى ينتهي بـTTL. إعادة الاقتران (`set`) تبدأ رنّاً جديداً بلا وسم تأكيد.
 - **لا إسقاط صامت:** offer من متصل مشغول يردّ عليه `call:busy {self:true}` بدل `return` صامت.
 - **إجابة مزدوجة (تعدد الأجهزة):** أول `call:answer` يفوز ويرسل `call:end {reason:"answered_elsewhere"}` لبقية أجهزة المستجيب نفسه فقط؛ العميل يعرض `callAnsweredElsewhere` بدل "انتهت المكالمة".
 - **تثبيت بصمة DTLS:** `web/calls.js::fingerprintMatches` (تصدير جديد) يقارن بصمة `a=fingerprint` في SDP المطبَّق مع البصمة داخل المظروف؛ `web/app.js` يفحصها قبل `setRemoteDescription` عند المتصل (من الإجابة) والمستجيب (من العرض المخزَّن) ويرفض `dtls fingerprint mismatch`.

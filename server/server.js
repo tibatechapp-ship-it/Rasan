@@ -492,6 +492,8 @@ io.on("connection", (socket) => {
     const busy = callBusy.get(uid);
     if (!busy || busy.peer !== toUserId) return;
     callPairs.touch(uid, toUserId);
+    // F7.1: الإجابة تثبّت الاقتران — مكالمة حيّة لا تنتهي صلاحيتها بمرور TTL
+    callPairs.confirm(uid, toUserId);
     for (const target of userSockets(toUserId)) target.emit("call:answer", { from: uid, sealed });
     // F7: أجهزة المستجيب الأخرى تتوقف — وإلا ظلّت ترنّ وتكسر المكالمة بقبول ثانٍ
     for (const target of userSockets(uid)) {

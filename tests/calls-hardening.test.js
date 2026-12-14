@@ -2,7 +2,8 @@
 //
 // العيوب الأربعة التي يثبت هذا الملف إغلاقها:
 // 1. اقتران انشغال بلا TTL: عميل يتخلّى عن الرنين يترك الطرفين "مشغولين" للأبد
-//    (كان server.js:475 يُسقط العرض لاحقاً بصمت). الحل: وحدة callpairs مع كنس.
+//    (كان server.js:475 يُسقط العرض لاحقاً بصمت). الحل: وحدة callpairs مع كنس،
+//    وبالمراجعة F7.1: الاقتران المؤكد (answer وصل) مُعفى من الكنس إطلاقاً.
 // 2. مهلة الرنين عند العميل لم تكن ترسل call:end — نفس التسرّب من الطرف الآخر.
 // 3. call.peerFp المختوم كان يُخزَّن ولا يُقارن إطلاقاً (بيانات ميتة).
 // 4. جهازا مستجيب يمكنهما القبول معاً — بلا إشارة answered_elsewhere.
@@ -50,6 +51,43 @@ describe('F7 server: call pairing TTL (behavioral)', () => {
     expect(p.get(1).peer).toBe(2);
   });
 
+  it('confirm() pins an answered pair across the TTL — a live call never expires', () => {
+    const p = createCallPairs();
+    p.set(1, 2, 9, 1000);
+    p.confirm(1, 2, 1000 + 500);
+    expect(p.sweep(1e12)).toBe(0); // حتى بعد ساعة بلا أي إشارة
+    expect(p.get(1)).toMatchObject({ peer: 2, confirmed: true });
+    expect(p.get(2)).toMatchObject({ peer: 1, confirmed: true });
+  });
+
+  it('confirm() does not protect an unpaired or group entry', () => {
+    const p = createCallPairs();
+    p.map.set(7, { peer: null, conversationId: 5, group: true });
+    p.confirm(7, 8, 1000);
+    expect(p.get(7).confirmed).toBeUndefined();
+    p.confirm(1, 2, 1000); // لا إدخال أصلاً — لا أثر
+    expect(p.has(1)).toBe(false);
+  });
+
+  it('a confirmed pair is still released by clear() (end/reject/disconnect)', () => {
+    const p = createCallPairs();
+    p.set(1, 2, 9, 1000);
+    p.confirm(1, 2, 2000);
+    p.clear(1, 2);
+    expect(p.has(1)).toBe(false);
+    expect(p.has(2)).toBe(false);
+  });
+
+  it('a re-paired entry loses confirmation (set() starts a fresh ring)', () => {
+    const p = createCallPairs();
+    p.set(1, 2, 9, 1000);
+    p.confirm(1, 2, 2000);
+    p.set(1, 3, 9, 3000);
+    expect(p.get(1).confirmed).toBeUndefined();
+    expect(p.sweep(3000 + CALL_PAIR_TTL_MS + 1)).toBe(1);
+    expect(p.has(2)).toBe(false);
+  });
+
   it('group-call entries ({peer:null}) are never swept by the pair TTL', () => {
     const p = createCallPairs();
     p.map.set(7, { peer: null, conversationId: 5, group: true });
@@ -95,6 +133,14 @@ describe('F7 server: source contracts', () => {
 
   it('refreshes the pair on answer and on every ICE candidate', () => {
     expect(callSection.match(/callPairs\.touch\(uid, toUserId\);/g)?.length).toBe(2);
+  });
+
+  it('pins the pair on relayed answer so a live call is TTL-exempt (F7.1)', () => {
+    expect(callSection).toMatch(/callPairs\.confirm\(uid, toUserId\);/);
+    // الترتيب: touch ثم confirm قبل ترحيل الإجابة
+    expect(callSection.indexOf('callPairs.confirm(uid, toUserId)')).toBeLessThan(
+      callSection.indexOf('target.emit("call:answer"')
+    );
   });
 
   it('a caller already busy is told, never silently dropped', () => {
