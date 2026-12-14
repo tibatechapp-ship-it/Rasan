@@ -70,8 +70,9 @@ describe('الخادم: type="text" دائماً مع قبول aad_version=4', (
 
 describe('العميل: نوع "text" على السلك، والنوع الحقيقي بعد الفك', () => {
   it('wireMessage يفرض type="text" على البث وعند إعادة إرسال outbox', () => {
-    expect(appSrc).toMatch(/function wireMessage\(payload\) \{[\s\S]{0,300}?type: "text"/);
-    expect(appSrc).toMatch(/const wire = wireMessage\(payload\);/);
+    expect(appSrc).toMatch(/function wireMessage\(payload\) \{[\s\S]{0,500}?out\.type = "text";/);
+    expect(appSrc).toMatch(/if \(!k\.startsWith\("_"\).*\) out\[k\] = v;/); // الحقول المحلية لا تعبر السلك
+    expect(appSrc).toMatch(/state\.outbox\.push\(\{ \.\.\.payload, _preview[^\n]*\);\s*saveOutbox\(\);\s*flushOutbox\(\);/); // F4: الإرسال من الطابور فقط
     expect(appSrc).toMatch(/state\.socket\.emit\("message", wireMessage\(item\)\);/);
   });
 

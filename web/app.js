@@ -69,7 +69,7 @@ function loadOutbox() { try { state.outbox = JSON.parse(localStorage.getItem(OUT
 function setMsgStatus(clientId, status) {
   if (!clientId) return;
   const el = document.querySelector(`[data-cid="${clientId}"] .msg-status`);
-  if (el) { el.dataset.status = status; el.textContent = status === "sent" ? "✓" : "⏳"; }
+  if (el) { el.dataset.status = status; el.textContent = status === "sent" ? "✓" : status === "failed" ? "⚠" : "⏳"; }
 }
 
 /** إرسال فوري إن وُجد اتصال، وإلا حفظ في الطابور — وفي الحالتين عرض متفائل. */
@@ -236,27 +236,47 @@ function claimNonce(m) {
 // بالنوع الحقيقي محلياً فقط (للعرض والردود)، والنسخة التي تعبر Socket تحمل
 // النوع المحايد — النوع الحقيقي مشفّر داخل المظروف.
 function wireMessage(payload) {
-  return { ...payload, type: "text" };
+  // الحقول المحلية (بادئة _) تبقى على الجهاز: معاينة النص، محاولات الطابور،
+  // وسم آخر إرسال — لا حاجة للخادم بها ولا يجوز تسريبها.
+  const out = {};
+  for (const [k, v] of Object.entries(payload)) if (!k.startsWith("_")) out[k] = v;
+  out.type = "text";
+  return out;
 }
+// F4 (reconnect hardening): كل رسالة تدخل الطابور أولاً ثم تُرسل منه، ولا
+// تُحذف إلا بإقرار الخادم (ack) أو رفض واضح يحمل clientId. بهذا لا تضيع رسالة
+// أُرسلت بينما انقطع الاتصال قبل وصولها، ولا تبقى رسالة مرفوضة تُعاد للأبد.
+const MAX_OUTBOX_ATTEMPTS = 8;
 function sendOrQueue(payload, { preview, pendingRender } = {}) {
   payload.clientId = newClientId();
-  const connected = !!state.socket?.connected;
-  const wire = wireMessage(payload);
-  if (connected) state.socket.emit("message", wire);
-  else { state.outbox.push({ ...payload }); saveOutbox(); }
   if (state.activeConv?.id === payload.conversationId && pendingRender) {
     appendMessage({
       id: null, clientId: payload.clientId, conversationId: payload.conversationId,
       senderId: state.user.id, senderName: state.user.username,
       type: payload.type, text: preview || "", time: Date.now(),
-      pending: !connected,
+      pending: true,
     });
   }
+  state.outbox.push({ ...payload, _preview: preview || "" });
+  saveOutbox();
+  flushOutbox();
 }
 
 function flushOutbox() {
   if (!state.socket?.connected || !state.outbox.length) return;
+  const sid = state.socket.id || "";
   for (const item of [...state.outbox]) {
+    // لا نكرّر نفس العنصر داخل نفس الاتصال قبل انقضاء نافذة الإقرار — يمنع
+    // إغراق الخادم عند استدعاء flush أكثر من مرة (connect + إرسال جديد).
+    if (item._socketId === sid && item._lastEmit && Date.now() - item._lastEmit < 3000) continue;
+    item._attempts = (item._attempts || 0) + 1;
+    if (item._attempts > MAX_OUTBOX_ATTEMPTS) {
+      state.outbox = state.outbox.filter((o) => o.clientId !== item.clientId);
+      saveOutbox();
+      setMsgStatus(item.clientId, "failed");
+      showToast(I18N[state.locale].sendFailed || "تعذّر إرسال الرسالة — أعد المحاولة", "error");
+      continue;
+    }
     // أعد عرض النسخة المتفائلة إن كانت المحادثة مفتوحة (بعد إعادة التحميل مثلاً)
     if (state.activeConv?.id === item.conversationId && !document.querySelector(`[data-cid="${item.clientId}"]`)) {
       appendMessage({
@@ -265,8 +285,11 @@ function flushOutbox() {
         type: item.type, text: item._preview || "", time: Date.now(), pending: true,
       });
     }
+    item._lastEmit = Date.now();
+    item._socketId = sid;
     state.socket.emit("message", wireMessage(item));
   }
+  saveOutbox();
 }
 
 applyI18n(state.locale);
@@ -536,7 +559,13 @@ async function connectSocket() {
   // is exactly here.
   if (!window.io) await loadScript("/socket.io/socket.io.js");
   state.socket = io({ auth: { token: state.token } });
-  state.socket.on("connect", () => { loadOutbox(); flushOutbox(); });
+  state.socket.on("connect", () => {
+    loadOutbox();
+    // اتصال جديد = مهلة جديدة: نصفّر عدّاد المحاولات ووسم آخر إرسال كي تُعاد
+    // محاولة الرسائل المعلّقة فوراً بدل انتظار نافذة الاتصال السابق.
+    for (const o of state.outbox) { delete o._lastEmit; delete o._socketId; }
+    flushOutbox();
+  });
   state.socket.on("disconnect", () => { if (state.user) showToast(I18N[state.locale].offlineQueued || "انقطع الاتصال — ستوضع الرسائل في الطابور", "error"); teardownCall(true); teardownGroupCall(false); });
   bindCallEvents();
   bindGroupCallEvents(); // أحداث المكالمات الجماعية (mesh — server/groupcalls.js)
@@ -725,7 +754,15 @@ async function connectSocket() {
     if (state.activeConv?.id === conversationId) state.activeConv.mls_enabled = enabled ? 1 : 0;
     showToast(enabled ? t("mlsEnabledToast") : t("mlsDisabledToast"), "info");
   });
-  state.socket.on("message:rejected", async ({ reason, expected, got, conversationId: rejConvId }) => {
+  state.socket.on("message:rejected", async ({ reason, expected, got, conversationId: rejConvId, clientId: rejCid }) => {
+    // F4: رفض يحمل clientId = الرسالة نفسها فشلت — أزلها من الطابور ووسمها
+    // فاشلة، بدل إعادة إرسالها عند كل اتصال. bad_counter يزيل كل عناصر
+    // المحادثة أدناه (إعادة ترقيم كاملة) فلا حاجة لعنصر واحد هناك.
+    if (rejCid) {
+      const ri = state.outbox.findIndex((o) => o.clientId === rejCid);
+      if (ri >= 0) { state.outbox.splice(ri, 1); saveOutbox(); }
+      setMsgStatus(rejCid, "failed");
+    }
     if (reason === "key_version_mismatch") {
       try {
         const payload = await api(`/api/conversations/${state.activeConv.id}/group-key`);

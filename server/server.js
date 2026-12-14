@@ -172,11 +172,18 @@ io.on("connection", (socket) => {
     if (!checkSocketRate(socket)) return;
     const { conversationId, ciphertext, iv, nonce, type, ephemeral_ttl, key_version, attachmentId, clientId, ratchetPub, msgNum, pn, x3dhHdr } = payload || {};
     if (!conversationId || !ciphertext || !iv) return;
+    // F4 (reconnect hardening): كل رفض يحمل clientId حين يرسله العميل، فيزيل
+    // العميل العنصر الفاشل من طابوره بدقة بدل إعادة إرساله عند كل اتصال أو
+    // إسقاط رسائل محادثة كاملة لا علاقة لها بالرفض. clientId نصّ قصير فقط.
+    const rejCid = typeof clientId === "string" && clientId.length <= 64 ? clientId : undefined;
+    // الصيغة `reject({ reason: ... })` تُبقي الرسالة قابلة للتدقيق النصي في
+    // الاختبارات، وتضيف clientId تلقائياً لكل رفض.
+    const reject = (extra) => socket.emit("message:rejected", { conversationId, ...(rejCid ? { clientId: rejCid } : {}), ...extra });
     // nonce (إصلاح مراجعة E2EE): 32 حرفاً hex يربطه العميل كـAAD. إن أُرسل
     // فيجب أن يكون سليماً — قيمة مشوّهة تعني عميلاً معطوباً لا رسالة تُقبل.
     // غيابه مسموح (عملاء أقدم) لكن الرسائل الجديدة من الويب تحمله دائماً.
     if (nonce != null && !/^[0-9a-f]{32}$/.test(String(nonce))) {
-      socket.emit("message:rejected", { conversationId, reason: "bad_nonce" });
+      reject({ reason: "bad_nonce" });
       return;
     }
     // F1 (T11): الجهاز + العدّاد. senderDevice معرّف يولّده العميل مرة واحدة
@@ -187,7 +194,7 @@ io.on("connection", (socket) => {
     const seqCounter = payload.counter;
     const hasSeq = seqDevice != null || seqCounter != null;
     if (hasSeq && (typeof seqDevice !== "string" || !/^d[0-9a-f]{16,62}$/.test(seqDevice) || !Number.isInteger(seqCounter) || seqCounter < 1 || seqCounter > 4294967295)) {
-      socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
+      reject({ reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
       return;
     }
     // F2 (T3: forward secrecy): رأس الـratchet. ratchetPub = مفتاح ECDH علني
@@ -199,19 +206,19 @@ io.on("connection", (socket) => {
     const hasRatchet = ratchetPub != null || msgNum != null || pn != null || x3dhHdr != null;
     if (hasRatchet) {
       if (!hasSeq) {
-        socket.emit("message:rejected", { conversationId, reason: "ratchet_requires_device" });
+        reject({ reason: "ratchet_requires_device" });
         return;
       }
       if (typeof ratchetPub !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(ratchetPub) || !Number.isInteger(msgNum) || msgNum < 0 || msgNum > 4294967295) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet", expected: null, got: Number.isInteger(msgNum) ? msgNum : null });
+        reject({ reason: "bad_ratchet", expected: null, got: Number.isInteger(msgNum) ? msgNum : null });
         return;
       }
       if (pn != null && (!Number.isInteger(pn) || pn < 0 || pn > 4294967295)) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet_pn" });
+        reject({ reason: "bad_ratchet_pn" });
         return;
       }
       if (x3dhHdr != null && (typeof x3dhHdr !== "string" || x3dhHdr.length > 4096)) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_x3dh_hdr" });
+        reject({ reason: "bad_x3dh_hdr" });
         return;
       }
     }
@@ -237,7 +244,7 @@ io.on("connection", (socket) => {
     if (conv.type === "dm") {
       const other = db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?").get(conversationId, uid);
       if (other && interactions.isBlockedBetween(uid, other.user_id)) {
-        socket.emit("message:rejected", { conversationId, reason: "blocked" });
+        reject({ reason: "blocked" });
         return;
       }
     }
@@ -250,7 +257,7 @@ io.on("connection", (socket) => {
       if (!Number.isInteger(replyTo)) return;
       const target = db.prepare("SELECT id, conversation_id, deleted FROM messages WHERE id = ?").get(replyTo);
       if (!target || target.conversation_id !== conversationId || target.deleted) {
-        socket.emit("message:rejected", { conversationId, reason: "reply_invalid" });
+        reject({ reason: "reply_invalid" });
         return;
       }
     }
@@ -260,7 +267,7 @@ io.on("connection", (socket) => {
     if (conv.type === "channel") {
       const role = db.prepare("SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(conversationId, uid)?.role;
       if (!role || !["owner", "admin"].includes(role)) {
-        socket.emit("message:rejected", { conversationId, reason: "channel_readonly" });
+        reject({ reason: "channel_readonly" });
         return;
       }
     }
@@ -268,7 +275,7 @@ io.on("connection", (socket) => {
     if (conv.type !== "dm") {
       const kv = Number.isInteger(key_version) ? key_version : 1;
       if (kv !== conv.current_key_version) {
-        socket.emit("message:rejected", { conversationId, reason: "key_version_mismatch", expected: conv.current_key_version, got: kv });
+        reject({ reason: "key_version_mismatch", expected: conv.current_key_version, got: kv });
         return;
       }
     }
@@ -276,7 +283,7 @@ io.on("connection", (socket) => {
     if (attachmentId) {
       const att = db.prepare("SELECT conversation_id, uploader_id FROM attachments WHERE id = ?").get(attachmentId);
       if (!att || att.conversation_id !== conversationId || att.uploader_id !== uid) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_attachment" });
+        reject({ reason: "bad_attachment" });
         return;
       }
     }
@@ -294,7 +301,7 @@ io.on("connection", (socket) => {
           socket.emit("message:ack", { clientId, id: slot.id, time: slot.time, duplicate: true });
         } else {
           const max = db.prepare("SELECT MAX(counter) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
-          socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: (max?.mx || 0) + 1, got: seqCounter });
+          reject({ reason: "bad_counter", expected: (max?.mx || 0) + 1, got: seqCounter });
         }
         return;
       }
@@ -309,7 +316,7 @@ io.on("connection", (socket) => {
           socket.emit("message:ack", { clientId, id: rslot.id, time: rslot.time, duplicate: true });
         } else {
           const mx = db.prepare("SELECT MAX(msg_num) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
-          socket.emit("message:rejected", { conversationId, reason: "bad_msg_num", expected: (mx?.mx ?? -1) + 1, got: msgNum });
+          reject({ reason: "bad_msg_num", expected: (mx?.mx ?? -1) + 1, got: msgNum });
         }
         return;
       }
