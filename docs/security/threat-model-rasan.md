@@ -1,8 +1,8 @@
 # Threat Model — Rasan
 
-**Version:** 2.3
-**Date:** 2026-12-13
-**Status:** T1 MITIGATED · T2/T8/T11/T12/T12b/T13 MITIGATED · T3 MITIGATED (F2 X3DH + Double Ratchet, tests green) · T12 = بيانات وصفية للتوقيت/الحجم (F4)
+**Version:** 2.4
+**Date:** 2026-12-14
+**Status:** T1 MITIGATED · T2/T8/T11/T12/T12b/T13/T14 MITIGATED · T3 MITIGATED (F2 X3DH + Double Ratchet, tests green) · T12 = بيانات وصفية للتوقيت/الحجم (F4)
 
 ## Scope
 1:1 messaging over Web Crypto (ECDH P-256 + AES-GCM), PWA, 12 languages,
@@ -26,6 +26,7 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 | T12 | MED | Lease of message timestamps & ciphertext sizes to the server (ordering, "who messaged when", short-message guessing) | **MITIGATED (F4)** | `time` العمود العام مُزاح عشوائياً ±5 أيام، الوقت الحقيقي والنوع الحقيقي داخل المظروف المشفّر `r4:` + حشو دلو (512/1024/4096/16384)، ترتيب العرض بالوقت الحقيقي، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
 | T12b | MED | Message type leak (poll/location/file visible to server) | **MITIGATED (F4)** | الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي في `r4:` حقل `ty`؛ AAD v4 يربط الوسم الثابت `type:sealed`؛ `tests/type-hiding.test.js` (9) |
 | T13 | MED | Private identity/story keys stored plaintext in IndexedDB (backup, forensic dump, or copied profile exposes them) | **MITIGATED (F4, field-level)** | `web/atrest.js` يشفّر `myKeypair`/`myKeypair_prev`/`selfStoryKey` بـPBKDF2-SHA256 600k → AES-GCM-256 قبل الكتابة ويفكّها بعد القراءة (`web/app.js::idbPut/idbGet`)؛ `tests/db-encryption.test.js` (5). **حدود:** سر الجهاز في `localStorage`، فسكربت داخل النطاق أو نسخ كامل للجهاز يمكنه الاشتقاق؛ غير المشفّر: `deviceId` ومعرّفات المحادثات/الرسائل في الذاكرة أثناء التشغيل |
+| T14 | HIGH | Call signaling (SDP + ICE candidates) relayed in plaintext — server learns both peer IPs from ICE, and a malicious server can swap the DTLS fingerprint to MITM audio/video | **MITIGATED (F6)** | مظروف `c1:iv.ct` لكل إشارة (offer/answer/ice): مفتاح AES-GCM-256 مشتق من ECDH هويتي الطرفين + salt عشوائي للمكالمة (HKDF info `rasan-call-v1|conv:<id>`)، AAD يربط المحادثة/المرسل/المستقبل/نوع الإشارة، وبصمة DTLS تسافر داخل المظروف فلا يستبدلها الخادم. الخادم يمرّر `sealed`/`salt`/`fromPub` فقط ويحتسب السقوف على المظروف. TOFU على `fromPub` يرفض تغيّر مفتاح الهوية، والمكالمات ممنوعة على `.onion`. البث المباشر يبقى DTLS-SRTP بلا تخزين. `tests/calls-e2ee.test.js` (9) + `tests/calls.test.js` (10) |
 
 ## T1 — Mitigation Detail
 
@@ -154,6 +155,45 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 تلاعب بالعدّاد)، التخزين (الأعمدة، الفهرس الفريد الجزئي، تعارض الفتحة، الصفوف القديمة،
 الترتيب والقيمة الابتدائية للـbackfill، idempotency، البدء الجزئي)، وعقد مصدري على
 `web/index.html` / `web/app.js` / `server/server.js` / `server/db.js`.
+
+## T14 — Call signaling metadata & DTLS MITM (MITIGATED — F6)
+
+**Attack 1:** the server relays plaintext SDP/ICE; ICE candidates carry host
+addresses → server (or a passive observer) learns both peers' IPs, and every
+call becomes a metadata event with peer pairing.
+
+**Attack 2:** a malicious/compromised server rewrites `a=fingerprint` inside the
+SDP before relaying → it terminates DTLS on both sides and MITMs audio/video.
+
+**Mitigation (what shipped):**
+1. `web/calls.js` derives a per-call AES-GCM-256 key from
+   `HKDF-SHA256(ECDH(myIdentityPriv, peerIdentityPub), salt, info
+   "rasan-call-v1|conv:<id>")` — the identity keys that messages already use,
+   so no new long-term secret is introduced.
+2. Every signal (`offer` / `answer` / `ice`) is sealed into `c1:<iv>.<ct>` with
+   AAD binding `conv|from|to|kind` — a replayed or re-routed envelope fails to
+   open, and an `offer` cannot be re-labelled as an `answer`.
+3. The DTLS fingerprint is extracted from the SDP and travels **inside** the
+   sealed envelope; the server never sees `sdp`/`candidate` at all.
+4. Server changes: `call:offer|answer|ice` accept only `sealed` (regex+size
+   caps), `offer` additionally requires a `salt`; the relay adds `fromPub`
+   (public identity key) so the callee can derive the key.
+5. Client changes: callee runs `RasanIdentity.tofuCheck(from, fromPub)` and
+   rejects on `changed` (MITM warning), plus `RasanCalls.callsAllowed`
+   blocks calls on `.onion` (WebRTC leaks IP even with TURN).
+
+**Tests:** `tests/calls-e2ee.test.js` — real WebCrypto round-trip, AAD matrix
+(conv/from/kind), tamper + wrong-salt + malformed envelope rejections, bad-input
+refusals, fingerprint extraction, onion block, and source contracts proving the
+server relays no plaintext `sdp`/`candidate` and that `app.js` emits only
+`sealed`. `tests/calls.test.js` updated to the sealed contract (busy/rate/
+membership/disconnect guarantees unchanged).
+
+**Declared limits:** media path unchanged (DTLS-SRTP, still leaks IPs to the
+peer you call — inherent to WebRTC); signaling sizes capped, not padded, so the
+server can still see roughly how large an SDP is; key derivation uses the long-
+term identity keys (no per-call forward secrecy against a later identity-key
+compromise); group calls (`gcall:*`) are out of F6 scope.
 
 ## T12 — Timestamp & size metadata (MITIGATED — F4)
 

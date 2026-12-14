@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## 2026-12-14 — F6 (مكالمات E2EE: إشارات مظروفة + T14)
+
+- **مظروف الإشارة:** `web/calls.js` (RasanCalls) — `callKey` يشتق AES-GCM-256 من `HKDF-SHA256(ECDH(هويتي الطرفين), salt, "rasan-call-v1|conv:<id>")`؛ `sealSignal`/`openSignal` ينتجان `c1:<iv>.<ct>` بـAAD يربط `conv|from|to|kind`؛ `dtlsFingerprint` يستخرج بصمة DTLS من SDP داخل المظروف؛ `callsAllowed` يمنع المكالمات على `.onion`.
+- **الخادم لا يرى الإشارة:** `server/server.js` — `call:offer|answer|ice` تقبل `sealed` فقط (سقوف 32KB/4KB + regex)، `offer` يتطلب `salt`، relay يضيف `fromPub` لفحص TOFU؛ حُذفت مسارات `sdp`/`candidate` النصية.
+- **العميل:** `web/app.js` — `startCall`/accept/ICE تلفّ كل إشارة، `call:offer` يفتح المظروف ثم `RasanIdentity.tofuCheck(from, fromPub)` ويرفض `changed`، وTor يمنع المكالمات قبل أي WebRTC؛ `web/index.html` يحمّل `/calls.js`؛ رسائل ar/en جديدة `callTorBlocked`/`callKeyChanged`.
+- **إصلاح متانة:** `toBytes` يتعامل مع `ArrayBuffer` من realm مختلف (jsdom/Node) بدل `instanceof`.
+- **اختبارات:** `tests/calls-e2ee.test.js` (WebCrypto حقيقي: round-trip، AAD matrix، tamper/wrong-salt/malformed، بصمة، onion، عقود المصدر) + `tests/calls.test.js` محدّث للعقد المظروف. المجموع **666/666** (47 ملفاً) + `bun test web/` 16/16.
+- **توثيق:** T14 MITIGATED في `docs/security/threat-model-rasan.md` (v2.4) + قسم `call:*` في `docs/SOCKET_PROTOCOL.md` + صف README.
+
 ## 2026-12-13 — F4 (zero-metadata: توقيت/حجم + T12)
 
 - **إزاحة التوقيت الخارجي:** `server/server.js::shiftOuterTime` — كل `time` مخزَّن/مبثوث = الوقت الحقيقي ±5 أيام عشوائياً؛ لا `realTime` في أي حدث سوكيت أو استجابة REST.

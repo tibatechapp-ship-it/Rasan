@@ -2572,11 +2572,34 @@ function startCallTimer() {
   }, 1000);
 }
 
+/** F6: هل مفتاح الهوية متاح لاشتقاق مفتاح المكالمة؟ */
+function canSecureCall() {
+  return !!(window.RasanCalls && state.myKeys && state.myKeys.privateKey);
+}
+
+/** F6: مفتاح مكالمة لكل جلسة = ECDH(هويتي, هوية الطرف) + salt عشوائي. */
+function callKeyFor(peerPub, conversationId, salt) {
+  return RasanCalls.callKey({
+    myIdentityPriv: state.myKeys.privateKey,
+    peerIdentityPub: peerPub,
+    conversationId,
+    salt,
+  });
+}
+
 function createPC() {
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   call.pc = pc;
-  pc.onicecandidate = (e) => {
-    if (e.candidate && call && state.socket) state.socket.emit("call:ice", { toUserId: call.peerId, candidate: JSON.stringify(e.candidate) });
+  pc.onicecandidate = async (e) => {
+    if (!e.candidate || !call || !state.socket || !call.key) return;
+    try {
+      const sealed = await RasanCalls.sealSignal(
+        call.key,
+        { conversationId: call.convId, from: state.user.id, to: call.peerId, kind: "ice" },
+        { candidate: JSON.stringify(e.candidate) }
+      );
+      if (call && state.socket) state.socket.emit("call:ice", { toUserId: call.peerId, sealed });
+    } catch {}
   };
   pc.ontrack = (e) => {
     if (!call) return;
@@ -2595,28 +2618,44 @@ function createPC() {
 }
 
 async function flushPendingIce() {
-  if (!call?.pc) return;
+  if (!call?.pc || !call.key) return;
   const list = call.pendingIce.splice(0);
-  for (const c of list) { try { await call.pc.addIceCandidate(JSON.parse(c)); } catch {} }
+  for (const sealed of list) {
+    try {
+      const { candidate } = await RasanCalls.openSignal(call.key, { conversationId: call.convId, from: call.peerId, to: state.user.id, kind: "ice" }, sealed);
+      await call.pc.addIceCandidate(JSON.parse(candidate));
+    } catch {}
+  }
 }
 
 async function startCall(video) {
   const conv = state.activeConv;
   if (!conv || conv.type !== "dm" || !conv._peer) return;
   if (call) { showToast(t("callBusySelf"), "error"); return; }
+  // F6: على .onion لا مكالمات (WebRTC يكشف IP للطرف عبر ICE حتى مع TURN)
+  if (window.RasanCalls && !RasanCalls.callsAllowed(location.hostname)) { showToast(t("callTorBlocked"), "error"); return; }
   if (!callSupported()) { showToast(t("callUnsupported"), "error"); return; }
+  if (!canSecureCall() || !conv._peer.public_key) { showToast(t("callFailed"), "error"); return; }
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: 640 } : false });
   } catch { showToast(t("callPermissionDenied"), "error"); return; }
-  call = { role: "caller", peerId: conv._peer.id, peerName: conv._peer.username || conv.name || "DM", convId: conv.id, video: !!video, local: stream, pc: null, startedAt: 0, pendingIce: [], muted: false, camOn: !!video };
+  call = { role: "caller", peerId: conv._peer.id, peerName: conv._peer.username || conv.name || "DM", convId: conv.id, video: !!video, local: stream, pc: null, startedAt: 0, pendingIce: [], muted: false, camOn: !!video, key: null, salt: null };
   callShowUI({ title: call.peerName, status: t("ringing"), mode: "outgoing" });
   try {
     const pc = createPC();
     stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    state.socket.emit("call:offer", { conversationId: conv.id, toUserId: call.peerId, sdp: JSON.stringify(pc.localDescription), video: !!video });
+    // F6: مفتاح المكالمة ثم مظروف SDP مشفّر — الخادم لا يرى عنوان IP ولا بصمة DTLS
+    call.salt = RasanCalls.newSalt();
+    call.key = await callKeyFor(conv._peer.public_key, conv.id, call.salt);
+    const sealed = await RasanCalls.sealSignal(
+      call.key,
+      { conversationId: conv.id, from: state.user.id, to: call.peerId, kind: "offer" },
+      { sdp: JSON.stringify(pc.localDescription), fp: RasanCalls.dtlsFingerprint(JSON.stringify(pc.localDescription)) }
+    );
+    state.socket.emit("call:offer", { conversationId: conv.id, toUserId: call.peerId, sealed, salt: call.salt, video: !!video });
   } catch { showToast(t("callFailed"), "error"); teardownCall(); return; }
   ringingTimeout = setTimeout(() => {
     if (call && !call.startedAt) { teardownCall(); showToast(t("callNoAnswer"), "info"); }
@@ -2625,31 +2664,50 @@ async function startCall(video) {
 
 /** ربط أحداث إشارات المكالمات على مقبس حيّ — يُستدعى من connectSocket. */
 function bindCallEvents() {
-  state.socket.on("call:offer", ({ from, fromName, conversationId, sdp, video }) => {
+  state.socket.on("call:offer", async ({ from, fromName, fromPub, conversationId, sealed, salt, video }) => {
     if (call) return; // الخادم يمنع الانشغال المزدوج — حماية مزدوجة هنا
-    if (!callSupported()) { state.socket.emit("call:reject", { toUserId: from }); return; }
-    call = { role: "callee", peerId: from, peerName: fromName, convId: conversationId, video: !!video, local: null, pc: null, startedAt: 0, pendingIce: [], offer: sdp, muted: false, camOn: false };
+    if (window.RasanCalls && !RasanCalls.callsAllowed(location.hostname)) { state.socket.emit("call:reject", { toUserId: from }); return; }
+    if (!callSupported() || !canSecureCall() || !fromPub || typeof sealed !== "string") { state.socket.emit("call:reject", { toUserId: from }); return; }
+    // TOFU: مفتاح هوية مختلف عن المعروف سابقاً = عرض MITM محتمل ⇒ رفض
+    if (window.RasanIdentity?.tofuCheck) {
+      const verdict = await RasanIdentity.tofuCheck(from, fromPub).catch(() => "new");
+      if (verdict === "changed") { showToast(t("callKeyChanged"), "error"); state.socket.emit("call:reject", { toUserId: from }); return; }
+    }
+    let inner;
+    try {
+      const key = await callKeyFor(fromPub, conversationId, salt);
+      inner = await RasanCalls.openSignal(key, { conversationId, from, to: state.user.id, kind: "offer" }, sealed);
+      if (typeof inner?.sdp !== "string") throw new Error("bad offer");
+      call = { role: "callee", peerId: from, peerName: fromName, convId: conversationId, video: !!video, local: null, pc: null, startedAt: 0, pendingIce: [], offer: inner.sdp, peerFp: inner.fp || null, key, salt, muted: false, camOn: false };
+    } catch { state.socket.emit("call:reject", { toUserId: from }); return; }
     callShowUI({ title: fromName, status: video ? t("incomingVideoCall") : t("incomingCall"), mode: "incoming" });
     ringingTimeout = setTimeout(() => {
       if (call && !call.startedAt) { state.socket.emit("call:reject", { toUserId: call.peerId }); teardownCall(); }
     }, RING_TIMEOUT_MS);
   });
 
-  state.socket.on("call:answer", async ({ from, sdp }) => {
+  state.socket.on("call:answer", async ({ from, sealed }) => {
     if (!call || call.role !== "caller" || call.peerId !== from) return;
     clearTimeout(ringingTimeout);
     try {
-      await call.pc.setRemoteDescription(JSON.parse(sdp));
+      if (typeof sealed !== "string") throw new Error("bad answer");
+      const inner = await RasanCalls.openSignal(call.key, { conversationId: call.convId, from, to: state.user.id, kind: "answer" }, sealed);
+      if (typeof inner?.sdp !== "string") throw new Error("bad answer");
+      call.peerFp = inner.fp || null;
+      await call.pc.setRemoteDescription(JSON.parse(inner.sdp));
       await flushPendingIce();
       $("call-status").textContent = t("connecting");
     } catch { showToast(t("callFailed"), "error"); state.socket.emit("call:end", { toUserId: from }); teardownCall(); }
   });
 
-  state.socket.on("call:ice", async ({ from, candidate }) => {
-    if (!call || call.peerId !== from || typeof candidate !== "string") return;
-    // قد تصل المرشحات قبل جهوزية الوصف البعيد — تُخزّن مؤقتاً ثم تُفرَّغ
-    if (!call.pc || !call.pc.remoteDescription) { call.pendingIce.push(candidate); return; }
-    try { await call.pc.addIceCandidate(JSON.parse(candidate)); } catch {}
+  state.socket.on("call:ice", async ({ from, sealed }) => {
+    if (!call || call.peerId !== from || typeof sealed !== "string" || !call.key) return;
+    // قد تصل المرشحات قبل جهوزية الوصف البعيد — تُخزّن مظروفة ثم تُفرَّغ
+    if (!call.pc || !call.pc.remoteDescription) { call.pendingIce.push(sealed); return; }
+    try {
+      const inner = await RasanCalls.openSignal(call.key, { conversationId: call.convId, from, to: state.user.id, kind: "ice" }, sealed);
+      if (typeof inner?.candidate === "string") await call.pc.addIceCandidate(JSON.parse(inner.candidate));
+    } catch {}
   });
 
   state.socket.on("call:reject", ({ from }) => {
@@ -2711,7 +2769,13 @@ $("call-accept").addEventListener("click", async () => {
     await pc.setRemoteDescription(JSON.parse(call.offer));
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
-    state.socket.emit("call:answer", { toUserId: call.peerId, sdp: JSON.stringify(pc.localDescription) });
+    // F6: الإجابة مظروفة بنفس مفتاح المكالمة (AAD يربط النوع answer)
+    const sealed = await RasanCalls.sealSignal(
+      call.key,
+      { conversationId: call.convId, from: state.user.id, to: call.peerId, kind: "answer" },
+      { sdp: JSON.stringify(pc.localDescription), fp: RasanCalls.dtlsFingerprint(JSON.stringify(pc.localDescription)) }
+    );
+    state.socket.emit("call:answer", { toUserId: call.peerId, sealed });
     await flushPendingIce();
     callShowUI({ title: call.peerName, status: t("connecting"), mode: "active" });
   } catch { showToast(t("callFailed"), "error"); if (state.socket && call) state.socket.emit("call:end", { toUserId: call.peerId }); teardownCall(); }

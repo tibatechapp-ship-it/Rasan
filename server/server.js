@@ -461,11 +461,13 @@ io.on("connection", (socket) => {
   };
 
   // عرض مكالمة: كلا الطرفين عضوان في نفس المحادثة، ولا أحد منهما في مكالمة
-  socket.on("call:offer", ({ conversationId, toUserId, sdp, video } = {}) => {
+  socket.on("call:offer", ({ conversationId, toUserId, sealed, salt, video } = {}) => {
     if (!checkCallRate()) return;
     const convId = Number(conversationId);
     if (!Number.isInteger(convId) || !Number.isInteger(toUserId)) return;
-    if (typeof sdp !== "string" || !sdp.length || Buffer.byteLength(sdp, "utf8") > MAX_SDP_BYTES) return;
+    // F6: العرض مظروف مشفّر (c1:iv.ct) — الخادم لا يرى SDP ولا بصمة DTLS
+    if (typeof sealed !== "string" || !SEALED_RE.test(sealed) || Buffer.byteLength(sealed, "utf8") > MAX_SIGNAL_BYTES) return;
+    if (typeof salt !== "string" || !CALL_SALT_RE.test(salt)) return;
     if (!isMemberOf(convId, uid) || !isMemberOf(convId, toUserId)) {
       socket.emit("call:error", { reason: "forbidden" });
       return;
@@ -477,26 +479,28 @@ io.on("connection", (socket) => {
     callBusy.set(uid, { peer: toUserId, conversationId: convId });
     callBusy.set(toUserId, { peer: uid, conversationId: convId });
     for (const target of targets) {
-      target.emit("call:offer", { from: uid, fromName: socket.user.username, conversationId: convId, sdp, video: !!video });
+      // fromPub = مفتاح هوية المتصل (عام) كي يشتق المستقبل مفتاح المكالمة؛
+      // TOFU عند العميل يكشف أي استبدال من خادم خبيث.
+      target.emit("call:offer", { from: uid, fromName: socket.user.username, fromPub: socket.user.public_key || null, conversationId: convId, sealed, salt, video: !!video });
     }
   });
 
   // قبول: مسموح فقط لمن لديه اقتران مكالمة فعلي مع الطرف
-  socket.on("call:answer", ({ toUserId, sdp } = {}) => {
+  socket.on("call:answer", ({ toUserId, sealed } = {}) => {
     if (!checkCallRate()) return;
-    if (typeof sdp !== "string" || !sdp.length || Buffer.byteLength(sdp, "utf8") > MAX_SDP_BYTES) return;
+    if (typeof sealed !== "string" || !SEALED_RE.test(sealed) || Buffer.byteLength(sealed, "utf8") > MAX_SIGNAL_BYTES) return;
     const busy = callBusy.get(uid);
     if (!busy || busy.peer !== toUserId) return;
-    for (const target of userSockets(toUserId)) target.emit("call:answer", { from: uid, sdp });
+    for (const target of userSockets(toUserId)) target.emit("call:answer", { from: uid, sealed });
   });
 
   // مرشحات ICE — صغيرة ومتدفقة؛ تتطلب اقتراناً قائماً كذلك
-  socket.on("call:ice", ({ toUserId, candidate } = {}) => {
+  socket.on("call:ice", ({ toUserId, sealed } = {}) => {
     if (!checkCallRate()) return;
-    if (typeof candidate !== "string" || !candidate.length || Buffer.byteLength(candidate, "utf8") > MAX_ICE_BYTES) return;
+    if (typeof sealed !== "string" || !SEALED_RE.test(sealed) || Buffer.byteLength(sealed, "utf8") > MAX_SEALED_ICE_BYTES) return;
     const busy = callBusy.get(uid);
     if (!busy || busy.peer !== toUserId) return;
-    for (const target of userSockets(toUserId)) target.emit("call:ice", { from: uid, candidate });
+    for (const target of userSockets(toUserId)) target.emit("call:ice", { from: uid, sealed });
   });
 
   // إنهاء/رفض — يزيل اقتران الطرفين دائماً (لا حالة يتيمة)
@@ -880,13 +884,16 @@ app.post("/api/conversations/:id/emergency", authRequired, (req, res) => {
 });
 
 // ===== Calls — مكالمات صوت/مرئي (WebRTC — من بحث الميزات P1: نمط Meshenger/Zello) =====
-// الإشارة فقط تمر عبر الخادم (SDP/ICE) — الوسائط نفسها تسير طرف-لطرف مباشرة
-// مشفّرة DTLS-SRTP ولا يرى الخادم صوتاً أو صورة إطلاقاً. بلا تخزين ولا DB:
+// F6: الإشارة تمر مظروفة E2EE (AES-GCM بمفتاح ECDH الهويتين) — الخادم يرى
+// فقط c1:iv.ct ولا يرى SDP ولا مرشحات ICE ولا بصمة DTLS (لا IP من جهته).
+// الوسائط نفسها DTLS-SRTP طرف-لطرف. بلا تخزين ولا DB:
 // كل حالة اتصال في الذاكرة وتموت بانتهائها.
 // الخطابة بالـ userId (لا socket id) لتدعم تعدد الأجهزة: العرض يصل كل أجهزة
 // الطرف الآخر وأول "قبول" يفوز. الإساءة مقهومة بمحدّد معدل مستقل.
-const MAX_SDP_BYTES = 32768;
-const MAX_ICE_BYTES = 2048;
+const MAX_SIGNAL_BYTES = 32768; // مظروف SDP مشفّر (c1:iv.ct — base64 أوسع من النص الصريح)
+const MAX_SEALED_ICE_BYTES = 4096; // مظروف مرشح ICE مشفّر
+const CALL_SALT_RE = /^[A-Za-z0-9+/]{20,24}={0,2}$/; // 16 بايت base64
+const SEALED_RE = /^c1:[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+$/;
 const CALL_RATE_WINDOW_MS = 10000;
 const CALL_RATE_MAX = 120;
 const callBusy = new Map(); // userId -> { peer, conversationId } — حالة الخطابة/المكالمة
