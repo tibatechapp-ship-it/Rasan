@@ -107,6 +107,9 @@ window.RasanPrekeys = (() => {
     const spk = await ensureSpk();
     const opks = await ensureOpks();
     const spkSig = await RasanCrypto.signBytes(sign.privateKey, RasanCrypto.spkSigInput(deviceId, spk.id, spk.publicKey));
+    // F5 / PQXDH: مفتاح ML-KEM عام (اختياري — غياب الوحدة يعني عميلاً قديماً).
+    let pqPub = null;
+    try { if (typeof RasanPQ !== "undefined") pqPub = await RasanPQ.publicKey(); } catch {}
     return {
       device: deviceId,
       ikDh: myKeys.publicKey,
@@ -114,6 +117,7 @@ window.RasanPrekeys = (() => {
       spkId: spk.id,
       spkPub: spk.publicKey,
       spkSig,
+      pqPub,
       oneTime: Object.entries(opks).map(([id, v]) => ({ id, publicKey: v.publicKey })),
     };
   }
@@ -146,16 +150,25 @@ window.RasanPrekeys = (() => {
     const peer = {
       device: bundle.device, ikDh: bundle.ikDh, ikSign: bundle.ikSign,
       spkId: bundle.spkId, spkPub: bundle.spkPub, spkSig: bundle.spkSig,
+      pqPub: bundle.pqPub || null,
       opkPub: bundle.oneTime?.publicKey || null,
     };
     const x = await RasanCrypto.x3dhInitiator({ myIdentityPriv: myKeys.privateKey, peer });
-    const session = await RasanRatchet.initInitiator({ sk: x.sk, peerSpkPub: peer.spkPub, convId, peerDevice: peer.device });
+    // F5 / PQXDH: طبقة هجينة فوق X3DH — تعمل فقط إن نشر الطرف الآخر مفتاح PQ.
+    let sk = x.sk;
+    let pqCt = null;
+    if (peer.pqPub && typeof RasanPQ !== "undefined") {
+      const hy = await RasanPQ.initiator({ skB64: x.sk, peerPqPub: peer.pqPub, convId });
+      sk = hy.sk; pqCt = hy.pqCt;
+    }
+    const session = await RasanRatchet.initInitiator({ sk, peerSpkPub: peer.spkPub, convId, peerDevice: peer.device });
     await RasanRatchet.save(session);
     await RasanRatchet.registerDevice(convId, peer.device, { primary: true });
     // الرأس يواصل السفر مع كل رسالة حتى نستقبل رداً — لو ضاعت الأولى لا نعلق.
     const header = JSON.stringify({
       v: 1, device: deviceId, ik: myKeys.publicKey, ek: x.ephemeralPub,
       spkId: peer.spkId, opk: bundle.oneTime?.id || null,
+      pq: pqCt,
     });
     const meta2 = await RasanRatchet.loadMeta(convId);
     meta2.pendingHdr = header;
@@ -173,10 +186,16 @@ window.RasanPrekeys = (() => {
     if (!spk) throw new Error("prekeys: unknown spk (rotation?)");
     const opks = await loadJson(OPK_KEY, {});
     const opkPriv = h.opk && opks[h.opk] ? opks[h.opk].privateKey : null;
-    const { sk } = await RasanCrypto.x3dhResponder({
+    const { sk: baseSk } = await RasanCrypto.x3dhResponder({
       myIdentityPriv: myKeys.privateKey, mySpkPriv: spk.privateKey, myOpkPriv: opkPriv,
       header: { ik: h.ik, ek: h.ek, opk: h.opk },
     });
+    // F5 / PQXDH: إن حمل الرأس نص ML-KEM، نكمل السرّ الهجين بنفس الترتيب.
+    let sk = baseSk;
+    if (h.pq) {
+      if (typeof RasanPQ === "undefined") throw new Error("prekeys: pq header but no pq module");
+      sk = (await RasanPQ.responder({ skB64: baseSk, pqCt: h.pq, convId })).sk;
+    }
     const session = RasanRatchet.initResponder({
       sk, spk: { publicKey: spk.publicKey, privateKey: spk.privateKey }, convId, peerDevice: h.device,
     });

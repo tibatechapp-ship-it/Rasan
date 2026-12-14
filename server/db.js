@@ -438,4 +438,84 @@ try {
   console.error("ratchet backfill:", e.message);
 }
 
+// ==== F5: الأجهزة المتعددة + PQ + UnifiedPush + النسخ الاحتياطي ====
+// devices: سجل أجهزة المستخدم. wrap_pub = مفتاح ECDH P-256 عام لتغليف أسرار
+// الـratchet لجهاز محدد (الخادم يرى الغلاف فقط ولا يفكّه). التوقيع على
+// (user|device|wrap) بمفتاح الهوية ikSign يمنع تسجيل جهاز باسم مستخدم آخر.
+db.exec(`CREATE TABLE IF NOT EXISTS devices (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device TEXT NOT NULL,
+  wrap_pub TEXT NOT NULL,
+  name TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  verified INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, device)
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);`);
+
+// device_sync: مظروف مُشفَّر (لمفتاح جهاز الهدف) ينقل حالة ratchet أو رسائل
+// فائتة بين أجهزة المستخدم نفسه. الخادم لا يقرأ ciphertext/iv ولا يعرف نوع
+// المحتوى؛ `kind` مجرد تصنيف تشغيلي (ratchet|messages) بلا أي نص.
+db.exec(`CREATE TABLE IF NOT EXISTS device_sync (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_device TEXT NOT NULL,
+  to_device TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  conv_id INTEGER,
+  ciphertext TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_device_sync_target ON device_sync(user_id, to_device, used_at);`);
+
+// unified_push: عناوين UnifiedPush (WebPush) لكل مستخدم — بديل FCM بلا Google.
+// endpoint هو عنوان الموزّع؛ p256dh/auth مفتاحا تشفير العميل (RFC 8291).
+db.exec(`CREATE TABLE IF NOT EXISTS unified_push (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_up_user ON unified_push(user_id);`);
+
+// device_backups: نسخة احتياطية مشفّرة على الخادم (صندوق أسود). المفتاح مشتق
+// على الجهاز من عبارة استرداد؛ الخادم يخزّن blob/iv/salt/iterations فقط.
+db.exec(`CREATE TABLE IF NOT EXISTS device_backups (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  kdf TEXT NOT NULL DEFAULT 'pbkdf2',
+  iterations INTEGER NOT NULL,
+  salt TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);`);
+
+// العمود pq_pub على بندل المفاتيح: مفتاح ML-KEM-768 عام (1184 بايت base64).
+for (const [col, decl] of [["pq_pub", "TEXT"]]) {
+  try {
+    db.exec(`ALTER TABLE prekey_bundles ADD COLUMN ${col} ${decl}`);
+  } catch (e) {
+    if (!String(e.message).includes("duplicate column name")) throw e;
+  }
+}
+
+// ترحيل الأعمدة على قواعد موجودة (الإنشاء أعلاه يغطي القواعد الجديدة).
+// `kdf` موجود في CREATE TABLE device_backups (جدول جديد في F5) فلا يحتاج ترحيلاً.
+for (const [col, decl] of [["verified", "INTEGER NOT NULL DEFAULT 0"]]) {
+  try {
+    db.exec(`ALTER TABLE devices ADD COLUMN ${col} ${decl}`);
+  } catch (e) {
+    if (!String(e.message).includes("duplicate column name")) throw e;
+  }
+}
+
 module.exports = { db, DATA_DIR, UPLOAD_DIR, backfillMessageSequences };

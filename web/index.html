@@ -384,6 +384,21 @@
     <h3 id="devices-title" data-i18n="devicesTitle">الأجهزة والجلسات</h3>
     <p class="devices-hint" data-i18n="devicesHint">كل دخول جلسة — اسحب أي جهاز لا تعرفه فوراً فلا يعود بعد ذلك</p>
     <div id="devices-list" class="devices-list" role="list"></div>
+    <!-- F5: Tor + نسخة احتياطية مشفّرة + إشعارات بلا Google — كلها محلية/مشفّرة -->
+    <h4 class="devices-subtitle" data-i18n="f5Title">الخصوصية المتقدمة</h4>
+    <p id="onion-banner" class="devices-hint hidden" data-i18n="onionBanner">وضع Tor مفعّل — الإشعارات والوسائط الخارجية معطّلة لحماية عنوانك.</p>
+    <div class="f5-row">
+      <button id="push-toggle" class="btn-secondary" data-i18n="pushEnable">تشغيل الإشعارات (بلا Google)</button>
+      <button id="backup-open" class="btn-secondary" data-i18n="backupTitle">نسخة احتياطية مشفّرة</button>
+    </div>
+    <div id="backup-panel" class="hidden">
+      <input id="backup-pass" type="password" autocomplete="new-password" data-i18n-placeholder="backupPass" placeholder="عبارة مرور النسخة (8+ محارف)" />
+      <div class="f5-row">
+        <button id="backup-save" class="btn-primary" data-i18n="backupSave">انسخ للخادم (مشفّر)</button>
+        <button id="backup-restore" class="btn-secondary" data-i18n="backupRestore">استعادة</button>
+      </div>
+    </div>
+    <p id="f5-status" class="devices-hint" role="status"></p>
     <div class="modal-actions">
       <button id="logout-all-btn" class="btn-danger" data-i18n="logoutAllBtn">خروج من كل الأجهزة</button>
       <button id="devices-close" class="btn-secondary" data-i18n="devicesClose">إغلاق</button>
@@ -422,6 +437,8 @@
 <script src="/atrest.js"></script>
 <script src="/seq.js"></script>
 <!-- F2: Double Ratchet (forward secrecy) — نقي وقابل للاختبار وحده (web/ratchet.js) -->
+<script src="/mlkem.js"></script>
+<script src="/postquantum.js"></script>
 <script src="/ratchet.js"></script>
 <!-- F2: مفاتيح X3DH — نشر البندل العام وبناء جلسات الخاص (web/prekeys.js) -->
 <script src="/prekeys.js"></script>
@@ -429,6 +446,12 @@
 <script src="/session.js"></script>
 <script src="/group_keys.js"></script>
 <!-- تصدير مشفّر ذاتياً (أسبوع 4): Web Crypto فقط — بلا أي اعتماديات -->
+<script src="/devices.js"></script>
+<script src="/unifiedpush.js"></script>
+<script src="/scrypt.js"></script>
+<script src="/vault.js"></script>
+<script src="/encrypted-backup.js"></script>
+<script src="/tor.js"></script>
 <script src="/export.js"></script>
 <script type="module" src="/ui-identity.js"></script>
 <script type="module" src="/panic.js"></script>
