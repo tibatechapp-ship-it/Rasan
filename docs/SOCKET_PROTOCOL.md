@@ -78,8 +78,36 @@ F2 forward secrecy (X3DH + Double Ratchet, T3)، وF4 إخفاء التوقيت/
 ## حدود معروفة
 
 - **إعادة الترتيب / الحذف الخفي = T11 MITIGATED** (كان يُشار إليه خطأً كـ"T3"؛
-  T3 في `docs/security/threat-model-rasan.md` هو **forward secrecy** وهو ما زال OPEN).
+  T3 في `docs/security/threat-model-rasan.md` هو **forward secrecy**، وقد صار
+  MITIGATED في F2 — انظر قسم T3 هناك).
   الكشف يبدأ بعد تثبيت أساس الجهاز: أول رسالة من جهاز جديد تُعدّ أساساً مع إعلان
   عدد المفقود بلا إنذار — لا تمييز ممكن بين تاريخ مبتور ورسائل سابقة الحجب.
-- **لا forward secrecy لكل رسالة** (لا Double Ratchet)؛ `server/group_keys.js` بنية *مستوحاة من*
-  RFC 9420 لا تنفيذاً متوافقاً.
+- **Forward secrecy = F2 (X3DH + Double Ratchet، AAD v3)**؛ `server/group_keys.js`
+  بنية *مستوحاة من* RFC 9420 لا تنفيذاً متوافقاً.
+- **إشارات المكالمات مظروفة (F6)** — انظر قسم `call:*` أدناه؛ الوسائط نفسها
+  DTLS-SRTP طرف-لطرف وتبقى مكشوفة IP للطرف الذي تتصل به (طبيعة WebRTC).
+
+## `call:*` (إشارات مكالمات صوت/فيديو — مظروفة F6)
+
+كل إشارة تُرسل مظروفة `c1:<iv>.<ct>` (AES-GCM-256) بمفتاح مشتق من هويتي
+الطرفين + salt عشوائي للمكالمة؛ الخادم يمرّرها كما هي ولا يرى `sdp` ولا
+مرشحات ICE ولا بصمة DTLS.
+
+**العميل → الخادم**
+
+```json
+{ "conversationId": 12, "toUserId": 7, "sealed": "c1:iv.ct", "salt": "b64-16b", "video": false }
+```
+
+- `call:offer` — يتطلب `sealed` + `salt` (16 بايت base64) + عضوية الطرفين.
+- `call:answer` — `{ "toUserId": 7, "sealed": "c1:iv.ct" }` (بعد اقتران قائم).
+- `call:ice` — `{ "toUserId": 7, "sealed": "c1:iv.ct" }` (مظروف مرشح ICE).
+- `call:end` / `call:reject` — بلا حمولة، ينهيان الاقتران.
+
+**الخادم → المستقبل**: نفس المظروف + `from` وأحياناً `fromName`/`fromPub`
+(مفتاح الهوية العام للطرف المتصل، لاشتقاق مفتاح المكالمة وفحص TOFU) +
+`call:busy` / `call:unavailable` / `call:error {reason:"forbidden"}`.
+
+**حدود**: SDP مظروف ≤ 32KB، ICE مظروف ≤ 4KB، محدد معدل 120 إشارة/10ث
+لكل اتصال. لا تخزين ولا صفوف DB. على `.onion` تُمنع المكالمات في العميل
+(WebRTC يكشف IP).

@@ -4,7 +4,7 @@
 // طرف-لطرف مشفّرة DTLS-SRTP، والخادم موجّه إشارات فقط. الضمانات هنا:
 // 1. العرض خلف فحص عضوية صريح للطرفين في نفس المحادثة (لا اتصال عابراً).
 // 2. تتبع انشغال بالـ userId — عرض واحد لكل مستخدم، والطرف المشغول يرد busy.
-// 3. سقوف صارمة على أحجام SDP/ICE ومحدد معدل مستقل عن الرسائل.
+// 3. سقوف صارمة على أحجام المظاريف المشفّرة ومحدد معدل مستقل عن الرسائل.
 // 4. إجابة/ICE/إنهاء/رفض تتطلب اقتراناً قائماً — لا توجيه من متسلل.
 // 5. بلا تخزين إطلاقاً: قسم المكالمات لا يكتب شيئاً في قاعدة البيانات.
 // 6. انقطاع أحد الطرفين ينظّف الاقتران ويبلّغ الآخر.
@@ -46,15 +46,16 @@ describe('call signaling contract (server.js)', () => {
     expect(server).toMatch(/socket\.emit\("call:unavailable", \{\}\)/);
   });
 
-  it('caps SDP at 32KB and ICE candidates at 2KB with byte-length checks', () => {
-    expect(server).toMatch(/MAX_SDP_BYTES = 32768/);
-    expect(server).toMatch(/MAX_ICE_BYTES = 2048/);
+  it('caps sealed SDP at 32KB and sealed ICE at 4KB with byte-length checks', () => {
+    expect(server).toMatch(/MAX_SIGNAL_BYTES = 32768/);
+    expect(server).toMatch(/MAX_SEALED_ICE_BYTES = 4096/);
     expect(server).toMatch(
-      /Buffer\.byteLength\(sdp, "utf8"\) > MAX_SDP_BYTES/
+      /Buffer\.byteLength\(sealed, "utf8"\) > MAX_SIGNAL_BYTES/
     );
     expect(server).toMatch(
-      /Buffer\.byteLength\(candidate, "utf8"\) > MAX_ICE_BYTES/
+      /Buffer\.byteLength\(sealed, "utf8"\) > MAX_SEALED_ICE_BYTES/
     );
+    expect(server).not.toMatch(/MAX_SDP_BYTES/);
   });
 
   it('rate-limits call signaling independently of message rate', () => {
@@ -94,10 +95,10 @@ describe('call signaling contract (server.js)', () => {
     expect(callSection).not.toMatch(/UPDATE |DELETE FROM/i);
   });
 
-  it('relays the offer to every socket of the callee (multi-device ring)', () => {
+  it('relays the sealed offer to every socket of the callee (multi-device ring)', () => {
     expect(server).toMatch(/const targets = userSockets\(toUserId\)/);
     expect(server).toMatch(
-      /target\.emit\("call:offer", \{ from: uid, fromName: socket\.user\.username, conversationId: convId, sdp, video: !!video \}\)/
+      /target\.emit\("call:offer", \{ from: uid, fromName: socket\.user\.username, fromPub: socket\.user\.public_key \|\| null, conversationId: convId, sealed, salt, video: !!video \}\)/
     );
   });
 });
