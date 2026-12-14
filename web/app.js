@@ -529,10 +529,32 @@ async function promptRestore() {
   }
 }
 
+// ===== F4: وضع التمويه (decoy) =====
+// رمز التمويه على شاشة القفل يفتح واجهة فارغة بلا أي محادثات، بلا مسح وبلا
+// أي طلب شبكة — وكل ما يعيد الواجهة الحقيقية هو إغلاق التبويب أو قفل جديد.
+function isDecoyMode() {
+  try { return sessionStorage.getItem("rasan_decoy") === "1"; } catch { return false; }
+}
+function enterDecoyMode() {
+  state.decoy = true;
+  state.convs = [];
+  state.activeConv = null;
+  state.activeKey = null;
+  state._msgCache.clear();
+  $("chat").classList.add("hidden");
+  $("list").classList.remove("hidden");
+  $("back").classList.add("hidden");
+  $("title").textContent = "رسن";
+  ["call-btn", "video-call-btn", "group-call-btn", "members-btn", "emergency-btn", "pinned-banner", "demo-banner"].forEach((id) => $(id)?.classList.add("hidden"));
+  renderList();
+}
+document.addEventListener("rasan:decoy", enterDecoyMode);
+
 // ===== Enter app =====
 async function enterApp() {
   $("auth").classList.add("hidden");
   $("app").classList.remove("hidden");
+  if (isDecoyMode()) { enterDecoyMode(); return; }
   if (!state.myKeys) state.myKeys = await idbGet("myKeypair");
   // حقن نداء api في وحدة MLS-inspired (التوكن يعيش هنا — أسبوع 3: بنية مفاتيح مجموعة مستوحاة من MLS-inspired للمجموعات)
   if (typeof RasanGroupKeys !== "undefined") RasanGroupKeys.init({ api });
