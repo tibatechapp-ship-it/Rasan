@@ -338,11 +338,29 @@ async function idbDel(key) {
   });
 }
 
+// تعداد مفاتيح المخزن — تحتاجه النسخة الاحتياطية المشفّرة (F5).
+async function idbList() {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open("rasan", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => {
+      const tx = req.result.transaction("kv", "readonly");
+      const g = tx.objectStore("kv").getAllKeys();
+      g.onsuccess = () => res(g.result || []);
+      g.onerror = () => rej(g.error);
+    };
+    req.onerror = () => rej(req.error);
+  });
+}
+
 // ===== API helper =====
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   if (state.token) headers.Authorization = "Bearer " + state.token;
-  const r = await fetch(path, { ...opts, headers });
+  // F5 (Tor): في وضع onion يُرفض أي أصل خارجي قبل أن يغادر المتصفح.
+  const url = (typeof RasanTor !== "undefined" && typeof location !== "undefined")
+    ? RasanTor.guardUrl(path, { host: location.hostname }) : path;
+  const r = await fetch(url, { ...opts, headers });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.status);
   return data;
@@ -563,6 +581,40 @@ async function enterApp() {
   connectSocket();
   await loadConversations();
   loadBlocks(); // قائمة حظري (P4) — فشلها لا يعطل الدخول (أزرار الحظر تعرض الحالة الافتراضية)
+  await initF5(); // F5: Tor + أجهزة متعددة + مزامنة جلسات — فشلها لا يمنع الدردشة
+}
+
+// ===== F5: Tor / أجهزة متعددة =====
+async function initF5() {
+  try {
+    if (typeof RasanDevices !== "undefined") RasanDevices.attach({ get: idbGet, put: idbPut, del: idbDel });
+    const policy = (typeof RasanTor !== "undefined")
+      ? RasanTor.policy(location.hostname)
+      : { onion: false, push: true, external: true, webrtc: false };
+    if (policy.onion) {
+      document.body.dataset.onion = "1";
+      $("onion-banner")?.classList.remove("hidden");
+      $("push-toggle")?.classList.add("hidden");
+    }
+    if (!state.token || !state.user || typeof RasanDevices === "undefined") return;
+    const deviceId = await ensureDeviceId();
+    // تسجيل هذا الجهاز بمفتاح تغليف عام + توقيع ECDSA (يُرقّى لاحقاً عند نشر البندل).
+    await RasanDevices.register({ deviceId, userId: state.user.id, name: navigator.platform || "Web", api });
+    // سحب أي جلسات ratchet غلّفها جهاز آخر لنا وتبنّيها — «وصلت لكن لا تُفكّ» حُلّت.
+    const pulled = await RasanDevices.pull({ deviceId, api });
+    if (pulled.applied?.length) showToast(t("syncApplied"), "info");
+  } catch (e) {
+    // المزامنة ميزة إضافية: فشلها لا يمنع الدردشة إطلاقاً.
+    console.warn("F5 init skipped:", e.message);
+  }
+}
+
+// بثّ النسخة المغلّفة من الجلسة لبقية أجهزة الحساب (خلفية، بلا حجب الإرسال).
+function publishSessionToDevices(convId, session) {
+  if (typeof RasanDevices === "undefined" || !session) return;
+  ensureDeviceId()
+    .then((deviceId) => RasanDevices.publishSession({ convId, session, deviceId, api }))
+    .catch((e) => console.warn("F5 session publish skipped:", e.message));
 }
 
 function loadScript(src) {
@@ -1069,6 +1121,7 @@ async function openConversation(conv) {
           conv._ratchet = r.session;
           conv._ratchetPeerDevice = r.peerDevice;
           conv._x3dhHdr = r.header || null;
+          publishSessionToDevices(conv.id, r.session); // F5: بقية أجهزة الحساب تتبنّى الجلسة
         } catch (e) { console.error("ratchet init failed:", e); }
         // Bridge to the security/identity module (TOFU + safety number + QR)
         window.dispatchEvent(new CustomEvent("rasan:conv-open", { detail: { peerId: String(peer.id), peerPublicKey: peer.public_key, myPublicKey: state.myKeys?.publicKey || null } }));
@@ -1219,6 +1272,7 @@ async function bootstrapRatchet(m) {
     state.activeConv._ratchet = session;
     state.activeConv._ratchetPeerDevice = session.peerDevice;
   }
+  publishSessionToDevices(convId, session); // F5: أجهزتنا الأخرى تتبنّى الجلسة المستجيبية
   return session;
 }
 
@@ -2308,6 +2362,55 @@ $("logout-all-btn")?.addEventListener("click", async () => {
   try { await api("/api/auth/logout-all", { method: "POST" }); } catch { /* مات التوكن أصلاً — اخرج */ }
   localStorage.removeItem("rasan_token");
   location.reload();
+});
+
+// ---- F5: النسخة الاحتياطية المشفّرة + الإشعارات بلا Google ----
+function f5Status(msg) { const el = $("f5-status"); if (el) el.textContent = msg || ""; }
+
+$("backup-open")?.addEventListener("click", () => {
+  $("backup-panel")?.classList.toggle("hidden");
+});
+
+$("backup-save")?.addEventListener("click", async () => {
+  if (typeof RasanBackup === "undefined") return;
+  const pass = $("backup-pass")?.value || "";
+  if (pass.length < 8) { f5Status(t("backupFail") + t("exportShortPass")); return; }
+  const btn = $("backup-save"); btn.disabled = true; f5Status("…");
+  try {
+    const deviceId = await ensureDeviceId();
+    // مفاتيح الجهاز تُجمَع من IndexedDB (مفكوكة) ثم تُعاد ختمها محلياً بـscrypt
+    // + AES-GCM قبل الخروج — الخادم لا يرى إلا blob مشفّراً.
+    const backup = await RasanBackup.create({ passphrase: pass, list: idbList, get: idbGet, deviceId });
+    await RasanBackup.upload({ backup, api });
+    f5Status(t("backupSaved")); showToast(t("backupSaved"), "success");
+  } catch (e) { f5Status(t("backupFail") + e.message); }
+  finally { btn.disabled = false; }
+});
+
+$("backup-restore")?.addEventListener("click", async () => {
+  if (typeof RasanBackup === "undefined") return;
+  const pass = $("backup-pass")?.value || "";
+  if (pass.length < 8) { f5Status(t("backupFail") + t("exportShortPass")); return; }
+  const btn = $("backup-restore"); btn.disabled = true; f5Status("…");
+  try {
+    const remote = await RasanBackup.download({ api });
+    const deviceId = await ensureDeviceId();
+    // الاستعادة تكتب المفاتيح المفكوكة عبر idbPut (يعيد at-rest sealing تلقائياً).
+    await RasanBackup.restore({ remote, passphrase: pass, put: idbPut, deviceId });
+    f5Status(t("backupRestored")); showToast(t("backupRestored"), "success");
+  } catch (e) { f5Status(t("backupFail") + e.message); }
+  finally { btn.disabled = false; }
+});
+
+// إشعارات عبر موزّع UnifiedPush — لا Google ولا Firebase على المتصفح
+$("push-toggle")?.addEventListener("click", async () => {
+  if (typeof RasanUnifiedPush === "undefined") return;
+  const btn = $("push-toggle"); btn.disabled = true; f5Status("…");
+  try {
+    await RasanUnifiedPush.subscribeBrowser({ api });
+    f5Status(t("pushDone")); showToast(t("pushDone"), "success");
+  } catch (e) { f5Status(t("pushFail") + e.message); }
+  finally { btn.disabled = false; }
 });
 
 // ===== Rotate key button =====

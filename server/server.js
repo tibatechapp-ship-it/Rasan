@@ -29,6 +29,7 @@ const ephemeral = require("./ephemeral");
 const demo = require("./demo");
 // بنية MLS (أسبوع 3 من خارطة المنتَجة — روح RFC 9420): إبوكات + أغلفة إفيمرالية
 const groupKeys = require("./group_keys");
+const f5 = require("./f5");
 const { createAgentXRouter } = require("./agentx");
 
 const app = express();
@@ -52,6 +53,10 @@ function shiftOuterTime(realMs) {
 app.set("trust proxy", 1);
 app.use(security.securityHeaders);
 app.use(security.requireJson);
+// F5: مظاريف device_sync (حتى 70KB) ونسخ device_backups (حتى 1.4MB) تتجاوز
+// حد 64kb العام. نرفع الحد لهذين المسارين فقط قبل المحلّل العام — express
+// يتخطّى الجسم المُحلَّل مسبقاً (req._body) فلا يُعاد تحليله ولا يتضاعف الحد.
+app.use(["/api/devices", "/api/backup"], express.json({ limit: "2mb" }));
 app.use(express.json({ limit: "64kb" }));
 app.use(express.static(path.join(__dirname, "..", "web"), { maxAge: "1h" }));
 // عميل صلة الثابت على /sila — نموذج أولي مستقل بلا بناء (Vite غير مطلوب هنا)
@@ -68,6 +73,7 @@ app.use("/api", moderation.createRouter({ authRequired, io }));
 app.use("/api", interactions.createRouter({ authRequired, io }));
 app.use("/api", privacy.createRouter({ authRequired, io })); // P6: ttl + accept/decline
 app.use("/api", demo.createRouter({ signToken, io })); // P7: جلسة الزائر + حالة الصفحة
+app.use("/api", f5.createRouter({ authRequired })); // F5: أجهزة متعددة + UnifiedPush + نسخة مشفّرة
 app.use("/api", groupKeys.createRouter({ authRequired, io })); // أسبوع 3: إبوكات مفاتيح المجموعة المستوحاة من MLS (ليست RFC 9420) + الأغلفة الإفيمرالية
 // AgentX: consent-gated handoff. Disabled unless RASAN_AGENTX_ENABLED=true.
 // Stage B: per-message consent token (minted by /api/assistant/consent, consumed
@@ -698,7 +704,7 @@ const B64_PUB_RE = /^[A-Za-z0-9+/]{86}==$|^[A-Za-z0-9+/]{43}=$/;
 const OPK_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 app.post("/api/prekeys", authRequired, (req, res) => {
-  const { device, ikDh, ikSign, spkId, spkPub, spkSig, oneTime } = req.body || {};
+  const { device, ikDh, ikSign, spkId, spkPub, spkSig, oneTime, pqPub } = req.body || {};
   if (typeof device !== "string" || !DEVICE_RE.test(device)) return res.status(400).json({ error: "bad device" });
   if (typeof ikDh !== "string" || !B64_32_RE.test(ikDh)) return res.status(400).json({ error: "bad ikDh" });
   if (typeof spkPub !== "string" || !B64_32_RE.test(spkPub)) return res.status(400).json({ error: "bad spkPub" });
@@ -706,6 +712,13 @@ app.post("/api/prekeys", authRequired, (req, res) => {
   // ikSign/spkSig اختياريان للتوافق، لكن أي قيمة تُرسل تُتحقق صراحةً.
   if (ikSign != null && (typeof ikSign !== "string" || !B64_PUB_RE.test(ikSign))) return res.status(400).json({ error: "bad ikSign" });
   if (spkSig != null && (typeof spkSig !== "string" || !B64_SIG_RE.test(spkSig))) return res.status(400).json({ error: "bad spkSig" });
+  // F5: مفتاح ML-KEM-768 عام (1184 بايت) — اختياري للتوافق؛ إن أُرسل يُتحقق طوله.
+  if (pqPub != null) {
+    if (typeof pqPub !== "string") return res.status(400).json({ error: "bad pqPub" });
+    let pqLen = -1;
+    try { pqLen = Buffer.from(pqPub, "base64").length; } catch { pqLen = -1; }
+    if (pqLen !== 1184) return res.status(400).json({ error: "bad pqPub" });
+  }
   const otks = Array.isArray(oneTime) ? oneTime : [];
   if (otks.length > 200) return res.status(400).json({ error: "too many one-time keys" });
   for (const o of otks) {
@@ -716,8 +729,8 @@ app.post("/api/prekeys", authRequired, (req, res) => {
   const now = Date.now();
   try {
     db.exec("BEGIN IMMEDIATE");
-    db.prepare(`INSERT INTO prekey_bundles (user_id, device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id, device) DO UPDATE SET ik_dh=excluded.ik_dh, ik_sign=excluded.ik_sign, spk_id=excluded.spk_id, spk_pub=excluded.spk_pub, spk_sig=excluded.spk_sig, updated_at=excluded.updated_at`).run(req.user.id, device, ikDh, ikSign || null, spkId, spkPub, spkSig || null, now);
+    db.prepare(`INSERT INTO prekey_bundles (user_id, device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, pq_pub, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, device) DO UPDATE SET ik_dh=excluded.ik_dh, ik_sign=excluded.ik_sign, spk_id=excluded.spk_id, spk_pub=excluded.spk_pub, spk_sig=excluded.spk_sig, pq_pub=COALESCE(excluded.pq_pub, prekey_bundles.pq_pub), updated_at=excluded.updated_at`).run(req.user.id, device, ikDh, ikSign || null, spkId, spkPub, spkSig || null, pqPub || null, now);
     const ins = db.prepare("INSERT OR IGNORE INTO prekey_one_time (user_id, id, public_key, created_at) VALUES (?, ?, ?, ?)");
     for (const o of otks) ins.run(req.user.id, o.id, o.publicKey, now);
     // سقف تخزين: 400 مفتاح لكل مستخدم — الأقدم يُحذف (العميل يعيد التعبئة).
@@ -742,7 +755,7 @@ app.get("/api/prekeys/me", authRequired, (req, res) => {
 app.get("/api/prekeys/:username", authRequired, (req, res) => {
   const u = db.prepare("SELECT id, username FROM users WHERE username = ?").get(req.params.username);
   if (!u) return res.status(404).json({ error: "user not found" });
-  const bundles = db.prepare("SELECT device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, updated_at FROM prekey_bundles WHERE user_id = ? ORDER BY updated_at DESC").all(u.id);
+  const bundles = db.prepare("SELECT device, ik_dh, ik_sign, spk_id, spk_pub, spk_sig, pq_pub, updated_at FROM prekey_bundles WHERE user_id = ? ORDER BY updated_at DESC").all(u.id);
   if (!bundles.length) return res.status(404).json({ error: "no_prekey_bundle" });
   // استهلاك OPK ذرياً: نختار الأقدم ونحذفه في نفس المعاملة قبل إرجاعه، فلا
   // يمكن لطالبين الحصول على نفس المفتاح أبداً. لا مفاتيح متاحة = SPK فقط.
@@ -768,6 +781,7 @@ app.get("/api/prekeys/:username", authRequired, (req, res) => {
     spkId: b.spk_id,
     spkPub: b.spk_pub,
     spkSig: b.spk_sig,
+    pqPub: b.pq_pub || null,
     oneTime: opk,
     devices: bundles.map((x) => x.device),
   });
