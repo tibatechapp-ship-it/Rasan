@@ -104,3 +104,27 @@ sqlite3 rasan.db "SELECT COUNT(*) FROM prekey_bundles;"
 - آمن تشغيلياً: الكود الأقدم يتجاهل الجداول/الأعمدة الإضافية.
 - rollback كامل يتطلب استعادة نسخة DB قبل الترقية (`.bak`) وعدم تشغيل إصدار F2.
 - لا تحذف الأعمدة يدوياً على الإنتاج إلا مع خطة رجوع واضحة (SQLite لا يدعم DROP COLUMN بسهولة لكل الإصدارات).
+
+## M3 — `real_time` + فهرس الصفحات (F4، 2026-12-13)
+
+| العمود/الفهرس | النوع | المعنى |
+|---|---|---|
+| `messages.real_time` | INTEGER | الوقت الحقيقي وقت الإرسال؛ العمود العام `time` يُخزَّن **مُزاحاً** ±5 أيام |
+| `idx_msg_conv_page` | INDEX | `(conversation_id, time DESC, msg_num DESC, id DESC)` لترقيم keyset مركّب |
+
+**ما يفعله الترحيل عند الإقلاع:** يضيف `real_time` إن لم يوجد، ثم
+`UPDATE messages SET real_time = time WHERE real_time IS NULL` (مرة واحدة)، ثم ينشئ الفهرس.
+idempotent بالكامل — إعادة التشغيل لا تغيّر شيئاً.
+
+**التحقق بعد النشر:**
+```bash
+sqlite3 rasan.db "PRAGMA table_info(messages);" | grep real_time
+sqlite3 rasan.db "SELECT COUNT(*) FROM messages WHERE real_time IS NULL;"   # يجب 0
+sqlite3 rasan.db "PRAGMA index_list(messages);" | grep idx_msg_conv_page
+```
+
+**ملاحظات:**
+- المظروف `r4:` على العميل هو مصدر الوقت الحقيقي للرسائل **الجديدة**؛ الصفوف القديمة
+  تحصل على `real_time = time` (وقتها الأصلي قبل الإزاحة) — لا فقد بيانات.
+- لا rollback مدمر: الكود الأقدم يتجاهل العمود/الفهرس الإضافيين.
+- `time` بعد F4 ليس زمن إرسال حقيقياً لأي رسالة جديدة — لا تبنِ عليه أي منطق أعمال؛ استخدم `real_time`.

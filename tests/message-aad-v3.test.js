@@ -56,9 +56,11 @@ describe('AAD v3 tamper + fallback', () => {
     expect(pick({ nonce: 'n' })).toBe(1);
   });
 
-  it('source selects aadVersion 3 for ratchet messages and uses messageAadV3', () => {
-    expect(appSrc).toContain("aadVersion: 3");
+  it('source keeps v3 fallback and defaults ratchet messages to v4', () => {
+    // v3 يبقى للصفوف القديمة (fallback)؛ الرسائل الجديدة v4 (نوع مخفي)
     expect(appSrc).toContain("messageAadV3");
+    expect(appSrc).toContain("messageAadV4");
+    expect(appSrc).toMatch(/aadVersion: 4/);
     expect(appSrc).toContain("isRatchetMessage");
   });
 });

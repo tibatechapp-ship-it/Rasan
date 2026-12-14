@@ -103,9 +103,38 @@ window.RasanSeq = (() => {
     }
   }
 
+  // F4 (zero-metadata): ترتيب العرض. الخادم يرتّب على time الخارجي (المُزاح
+  // ±5 أيام) فيمكن أن يقدّم رسالتين متزامنتين بترتيب غير صحيح. العميل يعيد
+  // الترتيب داخل الصفحة بـrealTime (يُستعاد من مظروف الرسالة بعد الفك) ثم
+  // عدّاد الجهاز (T11) ثم msg_num ثم id — ترتيب كليّ وحتميّ لا يعتمد على
+  // الوقت المكشوف. الرسائل القديمة (بلا مظروف) لها time صادق غير مُزاح،
+  // والرسائل التي فشل فكّها فقط تسقط إلى time المُزاح كحلٍّ أخير معلن.
+  function displayTime(m) {
+    const real = Number(m?.realTime);
+    if (Number.isFinite(real) && real > 0) return real;
+    const outer = Number(m?.time);
+    return Number.isFinite(outer) ? outer : 0;
+  }
+  function compareForDisplay(a, b) {
+    const ta = displayTime(a);
+    const tb = displayTime(b);
+    if (ta !== tb) return ta - tb;
+    const ca = isValidCounter(a?.counter) ? a.counter : 0;
+    const cb = isValidCounter(b?.counter) ? b.counter : 0;
+    if (ca !== cb) return ca - cb;
+    const na = Number.isInteger(a?.msgNum) && a.msgNum >= 0 ? a.msgNum : -1;
+    const nb = Number.isInteger(b?.msgNum) && b.msgNum >= 0 ? b.msgNum : -1;
+    if (na !== nb) return na - nb;
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+  }
+  function sortForDisplay(list) {
+    return Array.isArray(list) ? [...list].sort(compareForDisplay) : [];
+  }
+
   return {
     DEVICE_RE, MAX_COUNTER, newDeviceId, isValidDeviceId, isValidCounter,
     createState, sendKey, recvKey, nextSendCounter, setSendCounter,
     classify, noteReceived, seedReceived,
+    displayTime, compareForDisplay, sortForDisplay,
   };
 })();

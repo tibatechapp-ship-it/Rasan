@@ -107,7 +107,7 @@ describe('عقد المصادقة — إبطال الجلسات والقفل', (
 
 describe('عقد ephemeral.js — المتلاشية ملك الخادم لا الذاكرة', () => {
   it('استعلام تجاوز الوقت + DELETE + بث + مسح مرفق', () => {
-    expect(ephemeralSrc).toMatch(/ephemeral_ttl > 0 AND deleted = 0 AND time \+ ephemeral_ttl \* 1000 < \?/);
+    expect(ephemeralSrc).toMatch(/ephemeral_ttl > 0 AND deleted = 0 AND COALESCE\(real_time, time\) \+ ephemeral_ttl \* 1000 < \?/);
     expect(ephemeralSrc).toMatch(/DELETE FROM messages WHERE id = \?/);
     expect(ephemeralSrc).toMatch(/emit\("message:deleted"/);
     expect(ephemeralSrc).toMatch(/unlinkSync/);

@@ -330,6 +330,21 @@
       </div>
     </div>
 
+    <div class="panic-section panic-decoy">
+      <b>رمز التمويه</b>
+      <small id="panic-decoy-state">—</small>
+      <p class="panic-hint">عند إدخاله على شاشة القفل: تُفتح واجهة فارغة بلا أي محادثات، ولا يُمسح أي شيء — تكفي إعادة تحميل واحدة للعودة لشاشة القفل.</p>
+      <div class="panic-row">
+        <input id="decoy-new" type="password" inputmode="numeric" placeholder="رمز التمويه (مختلف)" autocomplete="off" />
+        <input id="decoy-new2" type="password" inputmode="numeric" placeholder="تأكيد الرمز" autocomplete="off" />
+      </div>
+      <p id="decoy-new-err" class="err" role="alert"></p>
+      <div class="modal-actions">
+        <button id="decoy-set" class="btn-primary">ضبط رمز التمويه</button>
+        <button id="decoy-clear" class="btn-secondary">إزالة</button>
+      </div>
+    </div>
+
     <div class="panic-section">
       <b>مسح محلي فوري</b>
       <p class="panic-hint">يمسح كل بيانات رسن على هذا الجهاز (المفاتيح، الجلسات، الطابور) — يعمل بلا إنترنت.</p>
@@ -403,6 +418,8 @@
 <script src="/i18n.js"></script>
 <script src="/crypto.js"></script>
 <!-- F1: أرقام تسلسل لكل جهاز — نقي وقابل للاختبار وحده (web/seq.js) -->
+<!-- F4: تشفير القيم الحساسة في IndexedDB على الجهاز (PBKDF2-SHA256 600k) -->
+<script src="/atrest.js"></script>
 <script src="/seq.js"></script>
 <!-- F2: Double Ratchet (forward secrecy) — نقي وقابل للاختبار وحده (web/ratchet.js) -->
 <script src="/ratchet.js"></script>

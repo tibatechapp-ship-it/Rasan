@@ -273,13 +273,13 @@ describe('prekeys.js — بندل ونشر وابتداء جلسة', () => {
 
 describe('العقد المصدري — مسارات فعّالة لا تعليقات', () => {
   it('app.js: مسار ratchet في التشفير والفك، وبوابة إرسال واحدة', () => {
-    expect(appSrc).toMatch(/aadVersion: 3/);
-    expect(appSrc).toMatch(/RasanRatchet\.encrypt\(session, plaintext/);
+    expect(appSrc).toMatch(/aadVersion: 4/);
+    expect(appSrc).toMatch(/RasanRatchet\.encrypt\(session, envelope/);
     expect(appSrc).toMatch(/RasanRatchet\.decrypt\(session/);
     expect(appSrc).toMatch(/function hasSendKey\(\)/);
     expect(appSrc).toMatch(/RasanPrekeys\.initiatorSession/);
     expect(appSrc).toMatch(/function bootstrapRatchet/);
-    expect(appSrc).toMatch(/messageAadV3\(\{/);
+    expect(appSrc).toMatch(/messageAadV4\(\{/);
     // لا يبقى مسار إرسال يشترط المفتاح الثابت وحده
     expect(appSrc).not.toMatch(/if \(!text \|\| !state\.activeKey/);
   });

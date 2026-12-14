@@ -68,11 +68,19 @@ window.RasanRatchet = (() => {
     state.cks = ck;
     const n = state.ns;
     state.ns += 1;
-    const aad = RasanCrypto.messageAadV3({
-      conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
-      type: meta.type, nonce: meta.nonce, counter: meta.counter,
-      ratchetPub: state.dhsPub, msgNum: n,
-    });
+    // F4: الرسائل الجديدة تستخدم AAD v4 (نوع محايد مُخفى + pn). رسالة v3 قديمة
+    // تُعاد تشفيرها بأمر صريح فقط (meta.aadVersion === 3).
+    const aad = meta.aadVersion === 3
+      ? RasanCrypto.messageAadV3({
+        conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
+        type: meta.type, nonce: meta.nonce, counter: meta.counter,
+        ratchetPub: state.dhsPub, msgNum: n,
+      })
+      : RasanCrypto.messageAadV4({
+        conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
+        nonce: meta.nonce, counter: meta.counter,
+        ratchetPub: state.dhsPub, msgNum: n,
+      });
     const sealed = await RasanCrypto.encrypt(await RasanCrypto.aesFromBytes(mk), plaintext, aad);
     // المفتاح لا يُعاد: mk دخل التشفير ثم يُنسى (forward secrecy على الجهاز).
     return { ciphertext: sealed.ciphertext, iv: sealed.iv, ratchetPub: state.dhsPub, msgNum: n, pn: state.pn };
@@ -132,10 +140,15 @@ window.RasanRatchet = (() => {
       const r = await kdfChain(state.ckr);
       mk = r.mk; state.ckr = r.ck; state.nr = n + 1;
     }
-    const aad = RasanCrypto.messageAadV3({
-      conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
-      type: meta.type, nonce: meta.nonce, counter: meta.counter, ratchetPub: pub, msgNum: n,
-    });
+    const aad = Number(meta.aadVersion) === 3
+      ? RasanCrypto.messageAadV3({
+        conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
+        type: meta.type, nonce: meta.nonce, counter: meta.counter, ratchetPub: pub, msgNum: n,
+      })
+      : RasanCrypto.messageAadV4({
+        conversationId: meta.conversationId, senderId: meta.senderId, senderDevice: meta.senderDevice,
+        nonce: meta.nonce, counter: meta.counter, ratchetPub: pub, msgNum: n,
+      });
     return RasanCrypto.decrypt(await RasanCrypto.aesFromBytes(mk), msg.ciphertext, msg.iv, aad);
   }
 

@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## 2026-12-13 — F4 (zero-metadata: توقيت/حجم + T12)
+
+- **إزاحة التوقيت الخارجي:** `server/server.js::shiftOuterTime` — كل `time` مخزَّن/مبثوث = الوقت الحقيقي ±5 أيام عشوائياً؛ لا `realTime` في أي حدث سوكيت أو استجابة REST.
+- **تشفير على الجهاز:** `web/atrest.js` — `myKeypair`/`myKeypair_prev`/`selfStoryKey` تُخزَّن مشفّرة في IndexedDB (PBKDF2-SHA256 600k → AES-GCM-256)، توافق خلفي للقيم القديمة، و`tests/db-encryption.test.js` (5)؛ الحدّ: سر الجهاز في localStorage.
+- **إخفاء النوع:** الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي داخل مظروف `r4:` (`ty`) ويُستعاد بعد الفك؛ AAD v4 (`rasan-v4|…|type:sealed|…`) يربط الوسم الثابت ويستبدل v3 حيث `aadVersion=4` (`pn` غير مربوط)؛ `tests/type-hiding.test.js`.
+- **مظروف الوقت الحقيقي:** `web/crypto.js::wrapEnvelope`/`unwrapEnvelope` — `r4:{"v":1,"t":<ms>,"b":"<b64>","p":"<pad>"}`؛ الوقت الحقيقي والنوع داخل الحمولة المشفّرة؛ توافق خلفي كامل (أي نص لا يطابق يُعاد كما هو).
+- **تقوية إعادة الاتصال والطابور:** `web/app.js::sendOrQueue/flushOutbox` — كل رسالة تُرسل من الطابور فقط ولا تُحذف إلا بإقرار الخادم أو رفض يحمل `clientId`؛ سقف 8 محاولات ثم وسم `failed` (⚠ + `sendFailed`) بدل حلقة لا نهائية؛ `wireMessage` لا يرسل الحقول المحلية (`_preview`/`_attempts`) ويفرض `type:"text"`؛ `server/server.js` يُرفق `clientId` (≤64 حرفاً) في كل رفض داخل معالج الرسالة؛ `tests/reconnect-outbox.test.js` (6).
+- **رمز التمويه (الوضع الثالث):** `web/panic.js::evaluateEntry(pin, lock, duress, decoy)` — أولوية ثابتة إضطرار(مسح) ← تمويه ← قفل؛ رمز التمويه يضبط علم `sessionStorage` ويفتح واجهة فارغة بلا أي محادثة وبلا طلب شبكة (`web/app.js::enterDecoyMode`)، **بلا مسح** ولا وصول للبيانات؛ إغلاق التبويب/إعادة التحميل يعيد شاشة القفل؛ واجهة ضبط/إزالة في نافذة الخصوصية؛ `tests/panic-decoy.test.js` (8).
+- **حشو الدلو:** 512/1024/4096/16384 بايت (ثم مضاعفات 16K) ببايتات عشوائية تُهمَل عند الفك — إخفاء الحجم الفعلي إلا فئة خشنة.
+- **عمود `real_time`:** migration idempotent + backfill `real_time = time` + فهرس `idx_msg_conv_page(conversation_id, time DESC, msg_num DESC, id DESC)`؛ يستخدمه **فقط** مسح المتلاشية `COALESCE(real_time, time)` كي لا تموت الرسائل مبكراً/متأخراً بسبب الإزاحة.
+- **ترقيم صفحات keyset مركّب:** `ORDER BY time DESC, COALESCE(msg_num,-1) DESC, id DESC` ومؤشر `before_ts/before_num/before_id` (fallback `before=<id>` باقٍ).
+- **عرض وترتيب:** `web/seq.js::displayTime`/`compareForDisplay`/`sortForDisplay` (realTime → counter → msgNum → id)، والعميل يفك المظروف ويخزّن `m.realTime`.
+- **T12 MITIGATED** (threat model v2.3): النوع وتشفير DB على الجهاز ما زالا مكشوفين/غير منفّذين — معلن بصراحة.
+- **الاختبارات:** `tests/zero-metadata.test.js` جديد (21) + تحديث عقود `message-aad`/`message-seq`/`interactions`/`p6-contracts`/`ratchet-x3dh`؛ المجموع **593/593 (40 ملفاً)** و`bun test web/` **16/16**.
+
+
 ## 2026-12-12 — F2 (X3DH + Double Ratchet, T3 closed)
 
 - **X3DH:** `web/crypto.js` + `web/prekeys.js` (IK DH+signing, signed SPK, OPK pool, `x3dhInitiator`/`x3dhResponder`, SPK signature verify, TOFU IK mismatch reject, OPK exhaustion fallback).

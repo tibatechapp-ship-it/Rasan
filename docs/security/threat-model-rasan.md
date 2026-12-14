@@ -1,8 +1,8 @@
 # Threat Model — Rasan
 
-**Version:** 2.2
-**Date:** 2026-12-12
-**Status:** T1 MITIGATED · T2/T8/T11 MITIGATED · T3 MITIGATED (F2 X3DH + Double Ratchet, tests green)
+**Version:** 2.3
+**Date:** 2026-12-13
+**Status:** T1 MITIGATED · T2/T8/T11/T12/T12b/T13 MITIGATED · T3 MITIGATED (F2 X3DH + Double Ratchet, tests green) · T12 = بيانات وصفية للتوقيت/الحجم (F4)
 
 ## Scope
 1:1 messaging over Web Crypto (ECDH P-256 + AES-GCM), PWA, 12 languages,
@@ -23,6 +23,9 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 | T9 | INFO | state.myKeys verify | ADDRESSED | — |
 | T10 | MED | No key pinning/rotation | **PARTIAL** | TOFU pins; no rotation UI |
 | T11 | MED | No per-conversation sequence → reorder / hidden deletion undetected | **MITIGATED (F1)** | عدّاد لكل (محادثة، مرسل، جهاز) في AAD v2 + `idx_msg_seq` + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37) |
+| T12 | MED | Lease of message timestamps & ciphertext sizes to the server (ordering, "who messaged when", short-message guessing) | **MITIGATED (F4)** | `time` العمود العام مُزاح عشوائياً ±5 أيام، الوقت الحقيقي والنوع الحقيقي داخل المظروف المشفّر `r4:` + حشو دلو (512/1024/4096/16384)، ترتيب العرض بالوقت الحقيقي، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
+| T12b | MED | Message type leak (poll/location/file visible to server) | **MITIGATED (F4)** | الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي في `r4:` حقل `ty`؛ AAD v4 يربط الوسم الثابت `type:sealed`؛ `tests/type-hiding.test.js` (9) |
+| T13 | MED | Private identity/story keys stored plaintext in IndexedDB (backup, forensic dump, or copied profile exposes them) | **MITIGATED (F4, field-level)** | `web/atrest.js` يشفّر `myKeypair`/`myKeypair_prev`/`selfStoryKey` بـPBKDF2-SHA256 600k → AES-GCM-256 قبل الكتابة ويفكّها بعد القراءة (`web/app.js::idbPut/idbGet`)؛ `tests/db-encryption.test.js` (5). **حدود:** سر الجهاز في `localStorage`، فسكربت داخل النطاق أو نسخ كامل للجهاز يمكنه الاشتقاق؛ غير المشفّر: `deviceId` ومعرّفات المحادثات/الرسائل في الذاكرة أثناء التشغيل |
 
 ## T1 — Mitigation Detail
 
@@ -102,7 +105,7 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 ### حدود صريحة (غير مُعالَجة)
 - **`server/group_keys.js` بنية مفاتيح مجموعة مستوحاة من MLS (MLS-inspired)** (إبوكات + أغلفة لكل عضو + commitment) وليست
   تنفيذاً متوافقاً مع RFC 9420 — صيغة السلك الرسمية غير منفَّذة. **Not RFC 9420 wire-compatible. Not interoperable with Element/Matrix MLS.**
-- **البيانات الوصفية مكشوفة** للخادم: العضوية، التوقيت، الأحجام، الأنواع، التفاعلات.
+- **البيانات الوصفية مكشوفة جزئياً** للخادم: العضوية، الأنواع، التفاعلات، وتوقيت **مُزاح**. بعد F4 (T12): التوقيت المخزَّن/المبثوث ليس الحقيقي (±5 أيام عشوائية)، الوقت الحقيقي لا يخرج إلا داخل الحمولة المشفّرة، وحجم الحمولة يقع في أربعة دلاء ثابتة (512/1024/4096/16384) بدل الطول الفعلي. يبقى مكشوفاً: العضوية، نوع الرسالة (كما هو حتى يُنفَّذ إخفاء النوع)، التفاعلات، عدد الرسائل، وعدد البايتات الخشن عبر الدلو.
 - **الترتيب/الحجب (T11):** MITIGATED على مستوى العميل — خادم خبيث يستطيع حجب رسالة (فتظهر فجوة) لكنه لا يستطيع تقديم ترتيب مزوّر بصمت. أول رسالة من جهاز جديد تُعد أساساً (محدود ومُعلن).
 - **Forward secrecy (T3):** CLOSED لـF2 ratchet path (اختبارات FS/post-compromise)؛ الرسائل legacy (v1/v2 بدون ratchet) تبقى على الخصائص القديمة ولا تُعاد كتابتها تلقائياً.
 
@@ -151,6 +154,48 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 تلاعب بالعدّاد)، التخزين (الأعمدة، الفهرس الفريد الجزئي، تعارض الفتحة، الصفوف القديمة،
 الترتيب والقيمة الابتدائية للـbackfill، idempotency، البدء الجزئي)، وعقد مصدري على
 `web/index.html` / `web/app.js` / `server/server.js` / `server/db.js`.
+
+## T12 — Timestamp & size metadata (MITIGATED — F4)
+
+**الخطر:** حتى مع تشفير المحتوى، خادم (أو من يراقب قاعدته) يرى `time` لكل رسالة وحجم
+الحمولة — فيستنتج *متى* تحدث الناس، ويرتّبهم، ويخمّن «نعم/لا» من رسالة قصيرة.
+
+**الآلية:**
+1. **إزاحة الوقت الخارجي:** كل رسالة تُحفظ/تُبثّ بـ`time = realTime ± 5 أيام` عشوائياً
+   (`server/server.js::shiftOuterTime`, `OUTER_JITTER_MS`). الترتيب بين الأجهزة لا يعتمد
+   عليه: العميل يعيد الترتيب بالوقت الحقيقي (`web/seq.js::sortForDisplay`).
+2. **الوقت الحقيقي داخل الحمولة:** `web/crypto.js::wrapEnvelope` يبني
+   `r4:{"v":1,"t":<real ms>,"b":"<base64 UTF-8>","p":"<random padding>"}` قبل التشفير،
+   و`unwrapEnvelope` يفتحه بعد الفك. الخادم لا يرى `t` أبداً (لا عمود، لا حدث سوكيت).
+   أي نص لا يطابق المظروف يُعاد كما هو — توافق كامل مع الرسائل القديمة.
+3. **حشو الدلو:** المظروف يُملأ عشوائياً إلى 512/1024/4096/16384 بايت (ثم مضاعفات
+   16K) قبل التشفير، فلا يكشف الطول الفعلي إلا فئة خشنة.
+4. **`real_time` على الخادم:** عمود منفصل يُكتب عند الإرسال ويُستخدم **فقط** لمسح
+   الرسائل المتلاشية (`server/ephemeral.js` → `COALESCE(real_time, time)`)، لأنه لو
+   استُخدم `time` المُزاح لماتت الرسائل مبكراً أو متأخراً حتى 5 أيام. الصفوف القديمة
+   تُعبَّأ بمرة واحدة (`real_time = time`) عند الترقية.
+5. **ترقيم الصفحات:** keyset مركّب `(time DESC, COALESCE(msg_num,-1) DESC, id DESC)`
+   ومؤشر `?before_ts=&before_num=&before_id=` (`idx_msg_conv_page`)، فالإزاحة لا
+   تُسقط صفوفاً ولا تكرّرها؛ `?before=<id>` القديم يبقى مدعوماً. العميل يرتّب المعروض
+   بالوقت الحقيقي.
+
+**حدود معلنة (مقصودة):**
+- **Izاحة عشوائية لكل رسالة** (لا إزاحة ثابتة لكل محادثة): الإزاحة الثابتة كانت
+  ستُبقي ترتيب الخادم دقيقاً، لكنها تنكشف بإحصاء فروق التوقيت بين جهازين؛ العشوائية
+  تُفقد الترتيب الخارجي وتُرجع القدرة على الترتيب للعميل فقط.
+- **الترتيب عبر الصفحات:** بما أن الخادم يرتّب بالإزاحة، ترتيب صفحة واحدة مضمون
+  بالوقت الحقيقي، لكن حدود الصفحات قد لا تطابق الترتيب الحقيقي تماماً — يُعاد الترتيب
+  محلياً بعد كل تحميل، والحدود تُصحَّح بالـcursor المركّب.
+- **النوع ما زال مكشوفاً** (text/file/poll/location): أي خادم يعرف نوع الرسالة ونصّها
+  المشفّر. إخفاء النوع + AAD v4 طبقة تالية غير منفَّذة في هذه الشريحة.
+- **تشفير قاعدة البيانات على الجهاز** غير منفَّذ بعد (اختيار WebCrypto field-level
+  مقابل SQLCipher ما زال مفتوحاً) — البيانات المفكوكة في IndexedDB تبقى نصاً واضحاً
+  على الجهاز نفسه.
+
+**الدليل:** `tests/zero-metadata.test.js` — 21 اختباراً: المظروف (ذهاب/عودة عربي
+وإيموجي، دلو ثابت لكل حجم، حشو عشوائي فعلي، توافق خلفي مع نص قديم/تالف، وقت غير
+صالح)، ترتيب العرض بالوقت الحقيقي رغم إزاحة ±5 أيام، فصل التعادل بالعدّاد، إزاحة
+الخادم داخل المدى، keyset مركّب لا يفقد صفوفاً، وعقد مصدري على `server/*` + `web/*`.
 
 ## T8 — Sender binding (MITIGATED)
 Sender fingerprint (SHA-256 of identity pubkey, first 8 bytes) is included in AAD.

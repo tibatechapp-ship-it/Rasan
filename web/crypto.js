@@ -67,6 +67,20 @@ window.RasanCrypto = (() => {
     return `rasan-v3|conv:${conversationId}|from:${senderId}|device:${senderDevice}|type:${type || "text"}|nonce:${nonce}|counter:${counter}|ratchet:${ratchetPub}|n:${msgNum}`;
   }
 
+  // AAD v4 (F4 — إخفاء النوع): الخادم يرى "text" دائماً، والنوع الحقيقي لا يظهر
+  // في أي وسم يقرأه الخادم. لذلك نستخدم ثابتاً محايداً (`type:sealed`) في AAD،
+  // والنوع الحقيقي يُنقل داخل المظروف المشفّر (wrapEnvelope/unwrapEnvelope).
+  // مع الجلسة ratchet نربط الرأس أيضاً (pn = عدد رسائل السلسلة السابقة).
+  // AAD v4 (F4 — إخفاء النوع): النوع الحقيقي لا يدخل الوسم إطلاقاً؛ يُستبدل
+  // بوسم ثابت "sealed" فيبقى الوسم محايداً. المعرّفات (محادثة/مرسل/جهاز) +
+  // nonce + counter + رأس الـratchet (مفتاح/رقم الرسالة) = كل ما يربط الرسالة
+  // بهويتها. pn لا يُربط (يُرسَل مع الرأس ولا يضيف مقاومة تزوير هنا).
+  function messageAadV4({ conversationId, senderId, senderDevice, nonce, counter, ratchetPub, msgNum }) {
+    const base = `rasan-v4|conv:${conversationId}|from:${senderId}|device:${senderDevice}|type:sealed|nonce:${nonce}|counter:${counter}`;
+    if (!ratchetPub) return base;
+    return `${base}|ratchet:${ratchetPub}|n:${msgNum}`;
+  }
+
   // === F2 primitives: raw DH bytes + HKDF parts (Double Ratchet / X3DH) ===
   function concatBytes(parts) {
     const total = parts.reduce((n, p) => n + p.length, 0);
@@ -221,8 +235,70 @@ window.RasanCrypto = (() => {
     return dec.decode(pt);
   }
 
+  // F4 (zero-metadata envelope): كل نص يُشفَّر داخل مظروف JSON صغير
+  // `r4:{"v":1,"t":<real ms>,"b":"<base64 UTF-8 text>"}` BEFORE encryption.
+  // السبب: عمود time على الخادم صار مُزاحاً ±5 أيام، فالتوقيت الحقيقي يجب أن
+  // يعيش داخل الحمولة المشفّرة كي يستعيده المستقبل ويعرضه ويرتّب به — بلا أن
+  // يراه الخادم. البادئة الصريحة `r4:` ضرورية: النصوص القديمة قد تكون نصاً حراً
+  // يشبه JSON، وأي شيء لا يطابق المظروف يُعاد كما هو (توافق خلفي كامل مع
+  // الرسائل المسجّلة قبل F4 — لا فك يفشل ولا رسالة تختفي).
+  const ENVELOPE_PREFIX = "r4:";
+  // F4: حجم الحمولة نفسها يسرّب معلومات (رسالة قصيرة = "نعم"، رسالة طويلة =
+  // رابط/ملف). لذلك نملأ المظروف إلى أقرب دلو ثابت (512/1K/4K/16K بايت) بحشو
+  // عشوائي يُهمَل عند الفك. الدلو يحوّل الطول إلى فئة خشنة فقط، بلا حشو ثابت
+  // قابل للتمييز (كل بايت حشو عشوائي فعلياً).
+  const ENVELOPE_BUCKETS = [512, 1024, 4096, 16384];
+  function randomPadChars(n) {
+    if (n <= 0) return "";
+    const bytes = crypto.getRandomValues(new Uint8Array(Math.ceil((n * 3) / 4)));
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).slice(0, n);
+  }
+  function envelopeTarget(size) {
+    for (const b of ENVELOPE_BUCKETS) if (size <= b) return b;
+    return Math.ceil(size / ENVELOPE_BUCKETS[ENVELOPE_BUCKETS.length - 1]) * ENVELOPE_BUCKETS[ENVELOPE_BUCKETS.length - 1];
+  }
+  // TYPES المسموحة داخل المظروف — أي قيمة خارجها تُقصّ إلى "text" (يمنع
+  // تهريب سلسلة عشوائية إلى العرض أو إلى منطق الواجهة).
+  const SEALED_TYPES = ["text", "file", "poll", "location"];
+  const sealedType = (t) => (SEALED_TYPES.includes(t) ? t : "text");
+  function wrapEnvelope(text, realTime, type) {
+    const t = Number(realTime);
+    const ty = sealedType(type);
+    if (!Number.isFinite(t)) return text;
+    try {
+      const bytes = new TextEncoder().encode(String(text));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      // btoa على latin1 آمن لأن كل بايت أُخذ كوحدة مستقلة.
+      const base = JSON.stringify({ v: 1, t: Math.round(t), b: btoa(bin), ty });
+      // طول المظروف النهائي = البادئة + base + `,"p":"…"` (+7 للإطار).
+      const target = envelopeTarget(ENVELOPE_PREFIX.length + base.length + 7);
+      const padLen = Math.max(0, target - ENVELOPE_PREFIX.length - base.length - 7);
+      const pad = randomPadChars(padLen);
+      return ENVELOPE_PREFIX + JSON.stringify({ v: 1, t: Math.round(t), b: btoa(bin), ty, p: pad });
+    } catch {
+      return text;
+    }
+  }
+  function unwrapEnvelope(raw) {
+    if (typeof raw !== "string" || !raw.startsWith(ENVELOPE_PREFIX)) return { text: raw, realTime: null, type: null };
+    try {
+      const o = JSON.parse(raw.slice(ENVELOPE_PREFIX.length));
+      if (!o || o.v !== 1 || typeof o.b !== "string") return { text: raw, realTime: null, type: null };
+      const bin = atob(o.b);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return { text: new TextDecoder().decode(bytes), realTime: Number.isFinite(o.t) ? o.t : null, type: sealedType(o.ty) };
+    } catch {
+      return { text: raw, realTime: null, type: null };
+    }
+  }
+
   return {
-    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad, messageAadV2, messageAadV3,
+    genKeypair, deriveShared, encrypt, decrypt, newNonce, messageAad, messageAadV2, messageAadV3, messageAadV4,
+    wrapEnvelope, unwrapEnvelope,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     encryptFile, decryptFile,

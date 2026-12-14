@@ -318,10 +318,10 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   it('العميل: الإرسال يحجز العدّاد ويُشفّر AAD v2', () => {
     expect(appSrc).toMatch(/const senderDevice = await ensureDeviceId\(\);/);
     expect(appSrc).toMatch(/RasanSeq\.nextSendCounter\(seqState\(\), conversationId, senderDevice\)/);
-    expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId, senderId: state\.user\.id, senderDevice, type, nonce, counter \}\)/);
+    expect(appSrc).toMatch(/RasanCrypto\.messageAadV4\(\{ conversationId, senderId: state\.user\.id, senderDevice, nonce, counter \}\)/);
     expect(appSrc).toMatch(/RasanSeq\.setSendCounter\(seqState\(\), conversationId, senderDevice, counter\);/);
     // الحمولة تحمل الجهاز والعدّاد كي يبثّهما الخادم ويعيدها للفك
-    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 2 \};/);
+    expect(appSrc).toMatch(/return \{ \.\.\.sealed, nonce, senderDevice, counter, aadVersion: 4, realTime \};/);
   });
 
   it('العميل: كل مسار إرسال يمرّ عبر sealMessage (لا site يبني AAD بنفسه)', () => {
@@ -345,9 +345,10 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   });
 
   it('العميل: التعديل يبني AAD v2 من صف الرسالة نفسه', () => {
-    expect(appSrc).toMatch(/aadVersion === 2 && senderDevice && RasanSeq\.isValidCounter\(counter\)/);
+    expect(appSrc).toMatch(/\(aadVersion === 2 \|\| aadVersion === 4\) && senderDevice && RasanSeq\.isValidCounter\(counter\)/);
     expect(appSrc).toMatch(/RasanCrypto\.messageAadV2\(\{ conversationId: conversationId_, senderId, senderDevice, type, nonce, counter \}\)/);
-    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(state\.activeKey, newText\.trim\(\), aad\)/);
+    // F4: التعديل يلفّ النص الجديد في مظروف قبل التشفير (الوقت يبقى مشفّراً)
+    expect(appSrc).toMatch(/RasanCrypto\.encrypt\(state\.activeKey, editEnvelope, aad\)/);
   });
 
   it('العميل: المستقبل يصنّف كل وارد ويتجاهل المكرر ويطلب مزامنة عند الفجوة', () => {
@@ -407,7 +408,7 @@ describe('عقد مصدري — الرقم في كل مسار', () => {
   });
 
   it('الخادم: الرسائل القديمة (بلا seq) تبقى تُقبل بـaad_version = 1', () => {
-    expect(serverSrc).toMatch(/const aadVersion = hasRatchet \? 3 : hasSeq \? 2 : 1;/);
+    expect(serverSrc).toMatch(/const aadVersion = hasSeq\s*\? \(declaredAad === 4 \? 4 : hasRatchet \? 3 : 2\)\s*: 1;/);
     expect(dbSrc).toMatch(/ADD COLUMN aad_version INTEGER DEFAULT 1/);
   });
 

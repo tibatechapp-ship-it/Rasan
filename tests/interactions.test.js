@@ -222,7 +222,8 @@ describe('الردود (Replies) — مرجع معرّف فقط، النص ال�
     expect(src).toMatch(/reason: "reply_invalid"/);
     // يُخزَّن في INSERT ويُبث ويُجلب
     // AAD: nonce + seq (F1) + ratchet (F2) في INSERT نفسه
-    expect(src).toMatch(/attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/);
+    // F4: عمود real_time (الوقت الحقيقي) صار جزءاً من INSERT بنفس ترتيب القائمة (19 عموداً)
+    expect(src).toMatch(/INSERT INTO messages \(conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, real_time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr\) VALUES \(\?(?:, \?){18}\)/);
     expect(src).toMatch(/attachmentId: attachmentId \|\| null, replyTo, senderDevice: hasSeq \? seqDevice : null, counter: hasSeq \? seqCounter : null, aadVersion/);
     expect(src).toMatch(/m\.reply_to_id AS replyTo/);
   });

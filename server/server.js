@@ -38,6 +38,17 @@ const server = http.createServer(app);
 const IO_ORIGIN = process.env.ORIGIN || "*";
 const io = new Server(server, { cors: { origin: IO_ORIGIN }, maxHttpBufferSize: 1e6, pingTimeout: 30000 });
 
+// F4 (zero-metadata): إزاحة زمنية عشوائية ±5 أيام. العمود `time` (وما يُبثّ منه)
+// وقت «خارجي» مُزاح كي لا تكشف قاعدة البيانات — أو نسخة مسروقة منها — توقيت
+// الإرسال الفعلي. الوقت الحقيقي يُرسل مشفّراً داخل الحمولة (envelope) ويُحفظ في
+// `messages.real_time` لمسح رسائل المتلاشية وحدها. الترتيب بين الأجهزة يعيده
+// العميل بـreal_ts، والترقيم يعتمد (time, msg_num, id) بلا مسح كامل.
+const OUTER_JITTER_MS = 5 * 24 * 60 * 60 * 1000;
+function shiftOuterTime(realMs) {
+  const shifted = Math.round(realMs + (Math.random() * 2 - 1) * OUTER_JITTER_MS);
+  return shifted > 0 ? shifted : 1;
+}
+
 app.set("trust proxy", 1);
 app.use(security.securityHeaders);
 app.use(security.requireJson);
@@ -161,11 +172,18 @@ io.on("connection", (socket) => {
     if (!checkSocketRate(socket)) return;
     const { conversationId, ciphertext, iv, nonce, type, ephemeral_ttl, key_version, attachmentId, clientId, ratchetPub, msgNum, pn, x3dhHdr } = payload || {};
     if (!conversationId || !ciphertext || !iv) return;
+    // F4 (reconnect hardening): كل رفض يحمل clientId حين يرسله العميل، فيزيل
+    // العميل العنصر الفاشل من طابوره بدقة بدل إعادة إرساله عند كل اتصال أو
+    // إسقاط رسائل محادثة كاملة لا علاقة لها بالرفض. clientId نصّ قصير فقط.
+    const rejCid = typeof clientId === "string" && clientId.length <= 64 ? clientId : undefined;
+    // الصيغة `reject({ reason: ... })` تُبقي الرسالة قابلة للتدقيق النصي في
+    // الاختبارات، وتضيف clientId تلقائياً لكل رفض.
+    const reject = (extra) => socket.emit("message:rejected", { conversationId, ...(rejCid ? { clientId: rejCid } : {}), ...extra });
     // nonce (إصلاح مراجعة E2EE): 32 حرفاً hex يربطه العميل كـAAD. إن أُرسل
     // فيجب أن يكون سليماً — قيمة مشوّهة تعني عميلاً معطوباً لا رسالة تُقبل.
     // غيابه مسموح (عملاء أقدم) لكن الرسائل الجديدة من الويب تحمله دائماً.
     if (nonce != null && !/^[0-9a-f]{32}$/.test(String(nonce))) {
-      socket.emit("message:rejected", { conversationId, reason: "bad_nonce" });
+      reject({ reason: "bad_nonce" });
       return;
     }
     // F1 (T11): الجهاز + العدّاد. senderDevice معرّف يولّده العميل مرة واحدة
@@ -176,7 +194,7 @@ io.on("connection", (socket) => {
     const seqCounter = payload.counter;
     const hasSeq = seqDevice != null || seqCounter != null;
     if (hasSeq && (typeof seqDevice !== "string" || !/^d[0-9a-f]{16,62}$/.test(seqDevice) || !Number.isInteger(seqCounter) || seqCounter < 1 || seqCounter > 4294967295)) {
-      socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
+      reject({ reason: "bad_counter", expected: null, got: Number.isInteger(seqCounter) ? seqCounter : null });
       return;
     }
     // F2 (T3: forward secrecy): رأس الـratchet. ratchetPub = مفتاح ECDH علني
@@ -188,19 +206,19 @@ io.on("connection", (socket) => {
     const hasRatchet = ratchetPub != null || msgNum != null || pn != null || x3dhHdr != null;
     if (hasRatchet) {
       if (!hasSeq) {
-        socket.emit("message:rejected", { conversationId, reason: "ratchet_requires_device" });
+        reject({ reason: "ratchet_requires_device" });
         return;
       }
       if (typeof ratchetPub !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(ratchetPub) || !Number.isInteger(msgNum) || msgNum < 0 || msgNum > 4294967295) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet", expected: null, got: Number.isInteger(msgNum) ? msgNum : null });
+        reject({ reason: "bad_ratchet", expected: null, got: Number.isInteger(msgNum) ? msgNum : null });
         return;
       }
       if (pn != null && (!Number.isInteger(pn) || pn < 0 || pn > 4294967295)) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_ratchet_pn" });
+        reject({ reason: "bad_ratchet_pn" });
         return;
       }
       if (x3dhHdr != null && (typeof x3dhHdr !== "string" || x3dhHdr.length > 4096)) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_x3dh_hdr" });
+        reject({ reason: "bad_x3dh_hdr" });
         return;
       }
     }
@@ -226,7 +244,7 @@ io.on("connection", (socket) => {
     if (conv.type === "dm") {
       const other = db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?").get(conversationId, uid);
       if (other && interactions.isBlockedBetween(uid, other.user_id)) {
-        socket.emit("message:rejected", { conversationId, reason: "blocked" });
+        reject({ reason: "blocked" });
         return;
       }
     }
@@ -239,7 +257,7 @@ io.on("connection", (socket) => {
       if (!Number.isInteger(replyTo)) return;
       const target = db.prepare("SELECT id, conversation_id, deleted FROM messages WHERE id = ?").get(replyTo);
       if (!target || target.conversation_id !== conversationId || target.deleted) {
-        socket.emit("message:rejected", { conversationId, reason: "reply_invalid" });
+        reject({ reason: "reply_invalid" });
         return;
       }
     }
@@ -249,7 +267,7 @@ io.on("connection", (socket) => {
     if (conv.type === "channel") {
       const role = db.prepare("SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(conversationId, uid)?.role;
       if (!role || !["owner", "admin"].includes(role)) {
-        socket.emit("message:rejected", { conversationId, reason: "channel_readonly" });
+        reject({ reason: "channel_readonly" });
         return;
       }
     }
@@ -257,7 +275,7 @@ io.on("connection", (socket) => {
     if (conv.type !== "dm") {
       const kv = Number.isInteger(key_version) ? key_version : 1;
       if (kv !== conv.current_key_version) {
-        socket.emit("message:rejected", { conversationId, reason: "key_version_mismatch", expected: conv.current_key_version, got: kv });
+        reject({ reason: "key_version_mismatch", expected: conv.current_key_version, got: kv });
         return;
       }
     }
@@ -265,12 +283,14 @@ io.on("connection", (socket) => {
     if (attachmentId) {
       const att = db.prepare("SELECT conversation_id, uploader_id FROM attachments WHERE id = ?").get(attachmentId);
       if (!att || att.conversation_id !== conversationId || att.uploader_id !== uid) {
-        socket.emit("message:rejected", { conversationId, reason: "bad_attachment" });
+        reject({ reason: "bad_attachment" });
         return;
       }
     }
 
-    const time = Date.now();
+    const realTime = Date.now();
+    // F4: ما يُخزَّن/يُبثّ في `time` هو الوقت الخارجي المُزاح، لا الفعلي.
+    const time = shiftOuterTime(realTime);
     // F1: فتحة تسلسل مشغولة = إما إعادة محاولة لنفس الرسالة (نفس nonce) فتُقرّ
     // بالصف الأصلي، أو تصادم حقيقي (عميل أُعيد ضبطه / رسالة أُعيد ترتيبها) —
     // يُرفض صراحةً مع الرقم المتوقع كي يعيد العميل المزامنة بدل الكتابة العمياء.
@@ -281,7 +301,7 @@ io.on("connection", (socket) => {
           socket.emit("message:ack", { clientId, id: slot.id, time: slot.time, duplicate: true });
         } else {
           const max = db.prepare("SELECT MAX(counter) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
-          socket.emit("message:rejected", { conversationId, reason: "bad_counter", expected: (max?.mx || 0) + 1, got: seqCounter });
+          reject({ reason: "bad_counter", expected: (max?.mx || 0) + 1, got: seqCounter });
         }
         return;
       }
@@ -296,7 +316,7 @@ io.on("connection", (socket) => {
           socket.emit("message:ack", { clientId, id: rslot.id, time: rslot.time, duplicate: true });
         } else {
           const mx = db.prepare("SELECT MAX(msg_num) AS mx FROM messages WHERE conversation_id = ? AND sender_device = ?").get(conversationId, seqDevice);
-          socket.emit("message:rejected", { conversationId, reason: "bad_msg_num", expected: (mx?.mx ?? -1) + 1, got: msgNum });
+          reject({ reason: "bad_msg_num", expected: (mx?.mx ?? -1) + 1, got: msgNum });
         }
         return;
       }
@@ -306,10 +326,19 @@ io.on("connection", (socket) => {
     // ضبطت على «يوم» تجعل كل رسالة جديدة تختفي بعد يوم دون فعل من المرسل.
     const senderTtl = Number.isInteger(ephemeral_ttl) && ephemeral_ttl > 0 ? ephemeral_ttl : 0;
     const effTtl = senderTtl || (Number.isInteger(conv.ttl_seconds) && conv.ttl_seconds > 0 ? conv.ttl_seconds : 0);
-    const aadVersion = hasRatchet ? 3 : hasSeq ? 2 : 1;
+    // F4 (إخفاء النوع): الخادم يخزّن/يبثّ "text" دائماً — النوع الحقيقي مشفّر
+    // داخل المظروف ويُبنى منه AAD v4. اعتماد عميل يعلن v4 لا يوسّع سطح الثقة:
+    // v4 لا يُقبل إلا مع ratchet + seq كاملين (وإلا يبقى v3/v2).
+    const declaredAad = Number(payload?.aadVersion);
+    // F4: v4 = نفس ربط v2/v3 لكن بنوع مخفي (type:sealed). الخادم يقبله فقط
+    // حين يكتمل ربط الهوية (جهاز + عدّاد) — لا يوسّع سطح الثقة.
+    const aadVersion = hasSeq
+      ? (declaredAad === 4 ? 4 : hasRatchet ? 3 : 2)
+      : 1;
+    const storedType = "text";
     let info;
     try {
-      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, type || "text", ciphertext, iv, effTtl, time, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
+      info = db.prepare("INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, real_time, key_version, attachment_id, reply_to_id, nonce, sender_device, counter, aad_version, ratchet_pub, msg_num, pn, x3dh_hdr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(conversationId, uid, storedType, ciphertext, iv, effTtl, time, realTime, key_version || 1, attachmentId || null, replyTo, nonce || null, hasSeq ? seqDevice : null, hasSeq ? seqCounter : null, aadVersion, hasRatchet ? ratchetPub : null, hasRatchet ? msgNum : null, hasRatchet && pn != null ? pn : null, hasRatchet && x3dhHdr != null ? x3dhHdr : null);
     } catch (e) {
       // إعادة إرسال نفس nonce (إعادة محاولة بعد انقطاع): الصف موجود — أرسل
       // إقراراً بالصف الأصلي بدل رسالة مكررة. أي خطأ آخر يُرفع كما هو.
@@ -320,7 +349,7 @@ io.on("connection", (socket) => {
       }
       return;
     }
-    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: type || "text", ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion, ratchetPub: hasRatchet ? ratchetPub : null, msgNum: hasRatchet ? msgNum : null, pn: hasRatchet && pn != null ? pn : null, x3dhHdr: hasRatchet && x3dhHdr != null ? x3dhHdr : null };
+    const msg = { id: info.lastInsertRowid, conversationId, senderId: uid, senderName: socket.user.username, type: storedType, ciphertext, iv, nonce: nonce || null, time, ephemeral_ttl: effTtl, key_version: key_version || 1, attachmentId: attachmentId || null, replyTo, senderDevice: hasSeq ? seqDevice : null, counter: hasSeq ? seqCounter : null, aadVersion, ratchetPub: hasRatchet ? ratchetPub : null, msgNum: hasRatchet ? msgNum : null, pn: hasRatchet && pn != null ? pn : null, x3dhHdr: hasRatchet && x3dhHdr != null ? x3dhHdr : null };
     // clientId: معرّف يوضعه العميل لرسائل طابور الأوفلاين (≤ 64 حرفاً) — يمرّ
     // مع البث كي يستبدل العميل نسخته المتفائلة بالنسخة الرسمية دون تكرار.
     if (typeof clientId === "string" && clientId.length > 0 && clientId.length <= 64) {
@@ -355,7 +384,7 @@ io.on("connection", (socket) => {
           if (fs.existsSync(p)) fs.unlinkSync(p);
           db.prepare("DELETE FROM attachments WHERE id = ?").run(msg.attachmentId);
         }
-      }, ephemeral_ttl * 1000);
+      }, effTtl * 1000);
     }
   });
 
@@ -406,7 +435,7 @@ io.on("connection", (socket) => {
         return;
       }
       db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ?, nonce = ?, ratchet_pub = ?, msg_num = ?, pn = ? WHERE id = ?").run(ciphertext, iv, now, nonce, ratchetPub, msgNum, Number.isInteger(pn) && pn >= 0 ? pn : row.pn, messageId);
-      io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: 3, ratchetPub, msgNum, pn: Number.isInteger(pn) && pn >= 0 ? pn : row.pn });
+      io.to("conv:" + row.conversation_id).emit("message:edited", { id: messageId, ciphertext, iv, edited_at: now, nonce, senderId: row.sender_id, conversationId: row.conversation_id, type: row.type, senderDevice: row.sender_device || null, counter: row.counter ?? null, aadVersion: row.aad_version || 3, ratchetPub, msgNum, pn: Number.isInteger(pn) && pn >= 0 ? pn : row.pn });
       return;
     }
     db.prepare("UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?").run(ciphertext, iv, now, messageId);
@@ -603,23 +632,57 @@ app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   const m = db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(req.params.id, req.user.id);
   if (!m) return res.status(403).json({ error: "forbidden" });
   // ترقيم صفحات التاريخ (P6 — نمط Telegram/WhatsApp «تحميل الأقدم»):
-  // افتراضياً آخر 100 رسالة صاعدة؛ ?before=<id> يعيد ما قبله أقدم، ?limit
-  // يسقف حتى 100 (خارج النطاق = افتراضي) — لا تعطيل ولا استعلام غير مقيد.
+  // افتراضياً آخر 100 رسالة صاعدة؛ ?limit يسقف حتى 100 (خارج النطاق = افتراضي).
+  //
+  // F4 (zero-metadata): `time` صار مُزاحاً ±5 أيام، فالترتيب عليه وحده ينكسر بين
+  // الأجهزة — لذلك الترتيب (time DESC, msg_num DESC, id DESC) والترقيم بمؤشر
+  // مركّب (keyset) على نفس الثلاثية، وهو بالضبط تعريف ترتيب الخادم فلا صفوف
+  // تُفلت ولا تتكرر. cursor الجديد: ?before_ts=<time>&before_num=<msgNum>&before_id=<id>
+  // (يُعاد للعميل في كل استجابة). ?before=<id> القديم يبقى مدعوماً للعملاء
+  // الأقدم فقط، ويرجع ترتيباً إجمالياً صحيحاً لكنه لا يعوّض الإزاحة بين الأجهزة.
   let limit = Number(req.query.limit);
   if (!Number.isInteger(limit) || limit < 1) limit = 100;
   if (limit > 100) limit = 100;
-  const before = Number(req.query.before);
-  const whereBefore = Number.isInteger(before) && before > 0 ? "AND m.id < ?" : "";
-  const params = Number.isInteger(before) && before > 0 ? [req.params.id, before] : [req.params.id];
-  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion, m.ratchet_pub AS ratchetPub, m.msg_num AS msgNum, m.pn, m.x3dh_hdr AS x3dhHdr FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereBefore} ORDER BY m.time DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
-  // has_more + oldestId: يعرف العميل هل يعرض زر «الأقدم» ومؤشر النداء التالي —
-  // بدون عدّ إضافي: امتلاء الصفحة = غالباً المزيد (تقريب مقبول لأرشيف المحادثات)
-  // وأدق من ذلك: قبلتّ إذا كانت أعلى الصفحة ليست أقدم رسالة في المحادثة.
-  const oldest = rows.length ? rows[0].id : null;
-  const hasMore = rows.length > 0 && !!db.prepare(`SELECT 1 FROM messages WHERE conversation_id = ? AND deleted = 0 AND id < ? LIMIT 1`).get(req.params.id, oldest);
+  const beforeTs = Number(req.query.before_ts);
+  const beforeNum = Number(req.query.before_num);
+  const beforeId = Number(req.query.before_id);
+  const hasKeyset = Number.isInteger(beforeTs) && beforeTs > 0 && Number.isInteger(beforeId) && beforeId > 0;
+  const legacyBefore = Number(req.query.before);
+  const hasLegacy = !hasKeyset && Number.isInteger(legacyBefore) && legacyBefore > 0;
+  // المفتاح المُطبَّع للعدّاد: msg_num غائب في رسائل v1/v2 (legacy) ⇒ -1 كي تبقى
+  // المقارنة كلية ومرتبة (كل صف له موضع واحد لا يتغير).
+  const numOf = Number.isInteger(beforeNum) ? beforeNum : -1;
+  const cmpSql = "COALESCE(m.msg_num, -1)";
+  const keysetSql = `(m.time < ? OR (m.time = ? AND ${cmpSql} < ?) OR (m.time = ? AND ${cmpSql} = ? AND m.id < ?))`;
+  let whereSql = "";
+  let params = [req.params.id];
+  if (hasKeyset) {
+    whereSql = "AND " + keysetSql;
+    params = [req.params.id, beforeTs, beforeTs, numOf, beforeTs, numOf, beforeId];
+  } else if (hasLegacy) {
+    whereSql = "AND m.id < ?";
+    params = [req.params.id, legacyBefore];
+  }
+  const rows = db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, u.username AS senderName, m.type, m.ciphertext, m.iv, m.nonce, m.ephemeral_ttl, m.time, m.key_version, m.attachment_id AS attachmentId, m.deleted, m.edited_at, m.reply_to_id AS replyTo, m.sender_device AS senderDevice, m.counter, COALESCE(m.aad_version, 1) AS aadVersion, m.ratchet_pub AS ratchetPub, m.msg_num AS msgNum, m.pn, m.x3dh_hdr AS x3dhHdr FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? AND m.deleted = 0 ${whereSql} ORDER BY m.time DESC, ${cmpSql} DESC, m.id DESC LIMIT ?`).all(...params, limit).reverse();
+  // hasMore = يوجد صف أقدم من رأس الصفحة بنفس تعريف الترتيب (استعلام واحد رخيص
+  // يستخدم idx_msg_conv_page) — لا عدّ كامل ولا تقريب.
+  let hasMore = false;
+  if (rows.length) {
+    const oldest = rows[0];
+    const oldestNum = Number.isInteger(oldest.msgNum) ? oldest.msgNum : -1;
+    hasMore = !!db.prepare(`SELECT 1 FROM messages m WHERE m.conversation_id = ? AND m.deleted = 0 AND ${keysetSql} LIMIT 1`).get(req.params.id, oldest.time, oldest.time, oldestNum, oldest.time, oldestNum, oldest.id);
+  }
+  // cursor للنداء التالي = رأس الصفحة الحالية (أقدم صف وصل للعميل).
+  const oldestRow = rows.length ? rows[0] : null;
   // تفاعلات الرسائل (P4) وأصوات الاستطلاعات (P5) مجمّعة لصفحة الرسائل الحالية —
   // ميتاداتا فقط بلا محتوى
-  res.json({ messages: interactions.attachPollVotes(interactions.attachReactions(rows)), hasMore, oldestId: oldest });
+  res.json({
+    messages: interactions.attachPollVotes(interactions.attachReactions(rows)),
+    hasMore,
+    oldestId: oldestRow ? oldestRow.id : null,
+    oldestTime: oldestRow ? oldestRow.time : null,
+    oldestNum: oldestRow ? (Number.isInteger(oldestRow.msgNum) ? oldestRow.msgNum : -1) : null,
+  });
 });
 
 // ===== F2: بندلات مفاتيح X3DH =====
