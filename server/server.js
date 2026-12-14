@@ -15,6 +15,7 @@ const panic = require("./panic");
 const moderation = require("./moderation");
 // المكالمات الجماعية (WebRTC mesh — يكمل P1: مكالمات المجموعات متعددة الأطراف)
 const groupcalls = require("./groupcalls");
+const { createCallPairs } = require("./callpairs");
 // بوابة LoRa الاختيارية (P2 #10 — نمط Meshtastic): معطلة بلا LORA_MQTT_URL
 const loraGateway = require("./lora-gateway");
 // صلة (sila) — مساحة الـ Mesh المحلية المنفصلة (بلا DB ولا مصادقة؛ راجع server/sila-mesh.js)
@@ -472,12 +473,11 @@ io.on("connection", (socket) => {
       socket.emit("call:error", { reason: "forbidden" });
       return;
     }
-    if (callBusy.has(uid)) return; // المتصل نفسه في مكالمة
+    if (callBusy.has(uid)) { socket.emit("call:busy", { self: true }); return; } // المتصل نفسه مشغول
     if (callBusy.has(toUserId)) { socket.emit("call:busy", {}); return; }
     const targets = userSockets(toUserId);
     if (!targets.length) { socket.emit("call:unavailable", {}); return; }
-    callBusy.set(uid, { peer: toUserId, conversationId: convId });
-    callBusy.set(toUserId, { peer: uid, conversationId: convId });
+    callPairs.set(uid, toUserId, convId);
     for (const target of targets) {
       // fromPub = مفتاح هوية المتصل (عام) كي يشتق المستقبل مفتاح المكالمة؛
       // TOFU عند العميل يكشف أي استبدال من خادم خبيث.
@@ -491,7 +491,14 @@ io.on("connection", (socket) => {
     if (typeof sealed !== "string" || !SEALED_RE.test(sealed) || Buffer.byteLength(sealed, "utf8") > MAX_SIGNAL_BYTES) return;
     const busy = callBusy.get(uid);
     if (!busy || busy.peer !== toUserId) return;
+    callPairs.touch(uid, toUserId);
+    // F7.1: الإجابة تثبّت الاقتران — مكالمة حيّة لا تنتهي صلاحيتها بمرور TTL
+    callPairs.confirm(uid, toUserId);
     for (const target of userSockets(toUserId)) target.emit("call:answer", { from: uid, sealed });
+    // F7: أجهزة المستجيب الأخرى تتوقف — وإلا ظلّت ترنّ وتكسر المكالمة بقبول ثانٍ
+    for (const target of userSockets(uid)) {
+      if (target.id !== socket.id) target.emit("call:end", { from: toUserId, reason: "answered_elsewhere" });
+    }
   });
 
   // مرشحات ICE — صغيرة ومتدفقة؛ تتطلب اقتراناً قائماً كذلك
@@ -500,6 +507,7 @@ io.on("connection", (socket) => {
     if (typeof sealed !== "string" || !SEALED_RE.test(sealed) || Buffer.byteLength(sealed, "utf8") > MAX_SEALED_ICE_BYTES) return;
     const busy = callBusy.get(uid);
     if (!busy || busy.peer !== toUserId) return;
+    callPairs.touch(uid, toUserId);
     for (const target of userSockets(toUserId)) target.emit("call:ice", { from: uid, sealed });
   });
 
@@ -896,7 +904,11 @@ const CALL_SALT_RE = /^[A-Za-z0-9+/]{20,24}={0,2}$/; // 16 بايت base64
 const SEALED_RE = /^c1:[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+$/;
 const CALL_RATE_WINDOW_MS = 10000;
 const CALL_RATE_MAX = 120;
-const callBusy = new Map(); // userId -> { peer, conversationId } — حالة الخطابة/المكالمة
+// F7: TTL للاقتران الثنائي. بلا TTL، متصل يتخلّى عن الرنين دون إبلاغ الخادم
+// يترك الطرفين "مشغولين" للأبد وتُسقط كل العروض التالية بصمت. كل حدث مكالمة
+// (answer/ice) يجدّد البصمة الزمنية؛ فقط إدخالات الاقتران الثنائي تُكنس
+// (إدخالات المكالمات الجماعية { peer: null, group: true } لا تُلمس هنا).
+// حذف placeholder: callBusy يُنشأ أدناه من callPairs.map
 
 function isMemberOf(conversationId, userId) {
   return !!db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(conversationId, userId);
@@ -910,7 +922,14 @@ function userSockets(userId) {
   return out;
 }
 
-function clearCallPair(aId, bId) { callBusy.delete(aId); callBusy.delete(bId); }
+// F7: الاقتران الثنائي في وحدة نقية قابلة للاختبار (TTL + كنس) — الخريطة نفسها
+// تُشارك مع المكالمات الجماعية عبر callBusy، لكن إدخالاتها { peer: null } محصّنة.
+const callPairs = createCallPairs();
+const callBusy = callPairs.map; // userId -> { peer, conversationId, at } — خريطة مشتركة مع groupcalls
+const callSweepTimer = setInterval(() => callPairs.sweep(), 30000);
+if (typeof callSweepTimer.unref === "function") callSweepTimer.unref();
+
+function clearCallPair(aId, bId) { callPairs.clear(aId, bId); }
 
 // المكالمات الجماعية (WebRTC mesh حتى 8 مشاركين — وسائط P2P مشفّرة
 // DTLS-SRTP كالبنائية؛ الخادم موجّه إشارات فقط). callBusy يُمرَّر بالمرجع

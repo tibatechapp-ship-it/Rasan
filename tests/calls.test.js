@@ -37,8 +37,10 @@ describe('call signaling contract (server.js)', () => {
   });
 
   it('tracks busy state per user and refuses double-calls with call:busy', () => {
-    expect(server).toMatch(/const callBusy = new Map\(\)/);
-    expect(server).toMatch(/if \(callBusy\.has\(uid\)\) return;/);
+    // F7: الاقتران في وحدة TTL نقية، و"المتصل مشغول" يُبلَّغ صراحةً لا بصمت
+    expect(server).toMatch(/const callPairs = createCallPairs\(\);/);
+    expect(server).toMatch(/const callBusy = callPairs\.map;/);
+    expect(server).toMatch(/if \(callBusy\.has\(uid\)\) \{ socket\.emit\("call:busy", \{ self: true \}\); return; \}/);
     expect(server).toMatch(/if \(callBusy\.has\(toUserId\)\) \{ socket\.emit\("call:busy"/);
   });
 

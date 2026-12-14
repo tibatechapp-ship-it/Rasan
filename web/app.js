@@ -2658,7 +2658,12 @@ async function startCall(video) {
     state.socket.emit("call:offer", { conversationId: conv.id, toUserId: call.peerId, sealed, salt: call.salt, video: !!video });
   } catch { showToast(t("callFailed"), "error"); teardownCall(); return; }
   ringingTimeout = setTimeout(() => {
-    if (call && !call.startedAt) { teardownCall(); showToast(t("callNoAnswer"), "info"); }
+    if (call && !call.startedAt) {
+      // F7: أبلِغ الخادم قبل التفكيك — وإلا بقي اقتران الانشغال معلّقاً عند الطرفين
+      if (state.socket) state.socket.emit("call:end", { toUserId: call.peerId });
+      teardownCall();
+      showToast(t("callNoAnswer"), "info");
+    }
   }, RING_TIMEOUT_MS);
 }
 
@@ -2693,7 +2698,9 @@ function bindCallEvents() {
       if (typeof sealed !== "string") throw new Error("bad answer");
       const inner = await RasanCalls.openSignal(call.key, { conversationId: call.convId, from, to: state.user.id, kind: "answer" }, sealed);
       if (typeof inner?.sdp !== "string") throw new Error("bad answer");
-      call.peerFp = inner.fp || null;
+      // F7: قفل بصمة DTLS — الإجابة المطبَّقة يجب أن تطابق البصمة المختومة
+      if (!RasanCalls.fingerprintMatches(inner.sdp, inner.fp)) throw new Error("dtls fingerprint mismatch");
+      call.peerFp = inner.fp;
       await call.pc.setRemoteDescription(JSON.parse(inner.sdp));
       await flushPendingIce();
       $("call-status").textContent = t("connecting");
@@ -2719,6 +2726,7 @@ function bindCallEvents() {
   state.socket.on("call:end", ({ from, reason }) => {
     if (!call || call.peerId !== from) return;
     teardownCall();
+    if (reason === "answered_elsewhere") { showToast(t("callAnsweredElsewhere"), "info"); return; }
     showToast(reason === "disconnect" ? t("callDisconnected") : t("callEnded"), "info");
   });
 
@@ -2766,6 +2774,8 @@ $("call-accept").addEventListener("click", async () => {
     call.local = stream;
     const pc = createPC();
     stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+    // F7: قبل تطبيق عرض الطرف — البصمة المختومة يجب أن تطابق بصمة SDP الفعلية
+    if (!RasanCalls.fingerprintMatches(call.offer, call.peerFp)) throw new Error("dtls fingerprint mismatch");
     await pc.setRemoteDescription(JSON.parse(call.offer));
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
