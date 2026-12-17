@@ -46,6 +46,9 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Test (web units)
+        run: node --test "web/*.test.mjs"
+
       # Full-history scan instead of push-range scans: gitleaks-action computes
       # <oldest-new-commit>^..<head>, which crashes ("unknown revision") when a
       # push introduces a root commit - git subtree add --squash creates exactly
@@ -86,6 +89,9 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Test (web units)
+        run: node --test "web/*.test.mjs"
 
       - name: Build
         run: npm run build
