@@ -11,7 +11,7 @@
 - **المشكلة**: تطبيقات المراسلة السائدة تفرض رقم هاتف (كشف هوية)، أو سحابة مغلقة، أو عملاء ثقيلة — وفي الشبكات الضعيفة تنكسر التجربة كلها.
 - **الحل**: دردشة **E2EE حقيقي** (ECDH P-256 + AES-GCM + TOFU) بواجهة ويب خفيفة (~7KB gzipped) **بلا رقم هاتف**، مع تطبيق جوال Flutter للإشعارات الآمنة، وتجربة صلة (sila) معزولة للشبكات المحلية.
 - **لمن**: الأفراد والمجتمعات الذين يريدون مراسلة خاصة بلا هوية هاتفية — والمطورون الذين يريدون مرجعاً عربياً كاملاً لبناء E2EE من الصفر.
-- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7: مكالمات، تفاعلات، ردود، حظر، بحث محلي، استطلاعات، إشراف كامل، خصوصية P6، صفحة تجربة P7، بنية مفاتيح مجموعة مستوحاة من MLS (أسبوع 3)، جلسات مرئية + تصدير مشفّر أسبوع 4) — **472 اختباراً** (409 خادم + 16 وحدة ويب + 47 جوال). الفجوة الحالية نحو منتج منشور: صيغة سلك RFC 9420 الكاملة ونشر المتاجر.
+- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7 + F1–F7: E2EE hardening، PQXDH، multi-device، E2EE calls). آخر قياس موثّق في `CHANGELOG`: **689/689 vitest** (48 ملف، خادم/تكامل) + **16/16** وحدات ويب (`bun test web/`)؛ اختبارات Flutter/agentx تُشغَّل في مساراتها الخاصة. الفجوة الحالية نحو منتج منشور: صيغة سلك RFC 9420 الكاملة ونشر المتاجر.
 
 <p align="center">
   <a href="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml"><img src="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -33,7 +33,7 @@
 
 | القدرة | الدليل القابل للتحقق |
 |---|---|
-| **580 اختباراً زمنياً أخضر (خادم+ويب)** | الخادم `vitest run` = **564/564** (36 ملفاً) + وحدات الويب `bun test web/` = **16/16** + الجوال `flutter test` + E2E Playwright في CI |
+| **سطح الاختبارات الحالي (CHANGELOG F7)** | خادم/تكامل `vitest run` = **689/689** (48 ملفاً) + وحدات الويب `bun test web/` = **16/16** + agentx/Flutter/E2E في مسارات CI المخصّصة |
 | CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
 | أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (AAD v3 يربط conversationId + senderId + device + counter + ratchet/nonce) + **X3DH وDouble Ratchet (T3)** + عدّاد مفاتيح لكل رسالة — موثق في [SECURITY.md](SECURITY.md) و[threat model](docs/security/threat-model-rasan.md). **بصراحة:** الرسائل القديمة v1/v2 تبقى بلا forward secrecy؛ `server/group_keys.js` بنية مستوحاة من MLS لا RFC 9420 |
 | بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD، و`senderDevice`/`counter` (AAD v2) + `message:rejected{bad_counter}` |
