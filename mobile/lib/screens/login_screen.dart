@@ -1,16 +1,12 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../config.dart';
 import '../core/auth/auth_service.dart';
+import 'mesh_call_screen.dart';
 
-/// شاشة تسجيل الدخول — بوابة الوصول لتطبيق رسن.
-///
-/// عند النجاح يُبلِّغ [AuthController] مستمعيه فيُعاد بناء [AuthGate]
-/// وتُعرض الشاشة الرئيسية — وبالتوازي يسجّل [PushService] توكن FCM
-/// لدى الخادم (راجع AuthService.login).
-///
-/// ملاحظة إنشاء الحسابات: التسجيل يتطلب توليد زوج مفاتيح E2EE — متاح
-/// حالياً من عميل الويب؛ تسجيل الدخول من الجوال بكامل صلاحياته.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -40,7 +36,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final auth = context.read<AuthController>();
     final result = await auth.login(_username.text, _password.text);
     if (!mounted) return;
-    if (result.ok) return; // يكفل AuthGate إعادة البناء إلى الرئيسية
+    if (result.ok) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -51,12 +47,74 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  void _openOfflineMesh() {
+    final name = _username.text.trim().isNotEmpty
+        ? _username.text.trim()
+        : Platform.localHostname;
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => MeshCallScreen(userName: name)),
+    );
+  }
+
+  Future<void> _showVpnConfig() async {
+    final apiCtrl = TextEditingController(text: Config.apiBase);
+    bool vpnOn = Config.vpnProxyEnabled;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('إعداد الخادم والـ VPN'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: apiCtrl,
+                decoration: const InputDecoration(labelText: 'عنوان الخادم'),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('تفعيل بروكسي VPN (127.0.0.1:10808)'),
+                value: vpnOn,
+                onChanged: (v) => setDialogState(() => vpnOn = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إغلاق'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Config.apiBase = apiCtrl.text.trim();
+                Config.vpnProxyEnabled = vpnOn;
+                Navigator.pop(ctx);
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthController>();
     final colors = Theme.of(context).colorScheme;
 
     return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'إعداد الخادم و VPN',
+            icon: const Icon(Icons.vpn_lock_outlined),
+            onPressed: _showVpnConfig,
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -69,42 +127,26 @@ class _LoginScreenState extends State<LoginScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(Icons.lock_outline,
-                        size: 64, color: colors.primary),
+                    Icon(Icons.lock_outline, size: 64, color: colors.primary),
                     const SizedBox(height: 12),
                     Text(
                       'رسن',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.w800),
+                      style: Theme.of(context).textTheme.headlineMedium,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'دردشة مشفّرة نهاية-ل-نهاية',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                    ),
-                    const SizedBox(height: 32),
+                    const SizedBox(height: 24),
                     TextFormField(
                       controller: _username,
                       textInputAction: TextInputAction.next,
-                      autofillHints: const [AutofillHints.username],
-                      enableSuggestions: false,
-                      autocorrect: false,
                       decoration: const InputDecoration(
                         labelText: 'اسم المستخدم',
-                        prefixIcon: Icon(Icons.alternate_email),
+                        prefixIcon: Icon(Icons.person_outline),
                         border: OutlineInputBorder(),
                       ),
                       validator: (v) {
-                        final value = v?.trim() ?? '';
-                        if (value.isEmpty) return 'أدخل اسم المستخدم';
+                        final value = (v ?? '').trim();
                         if (!_usernamePattern.hasMatch(value)) {
-                          return 'أحرف إنجليزية وأرقام وشرطة سفلية (3-24)';
+                          return '3-24 حرفاً إنجليزياً أو رقماً أو _';
                         }
                         return null;
                       },
@@ -113,8 +155,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     TextFormField(
                       controller: _password,
                       obscureText: _obscure,
-                      textInputAction: TextInputAction.done,
-                      autofillHints: const [AutofillHints.password],
                       onFieldSubmitted: (_) => _submit(),
                       decoration: InputDecoration(
                         labelText: 'كلمة المرور',
@@ -153,6 +193,15 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                             )
                           : const Text('تسجيل الدخول'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _openOfflineMesh,
+                      icon: const Icon(Icons.wifi_tethering),
+                      label: const Text('وضع بدون إنترنت (Wi-Fi Mesh + مكالمات)'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
                     ),
                     const SizedBox(height: 16),
                     Text(
