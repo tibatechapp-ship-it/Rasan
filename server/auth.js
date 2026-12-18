@@ -193,6 +193,10 @@ function authRequired(req, res, next) {
     }
   }
   req.user = user;
+  // /* PATCH:item3-req-auth-claims */ — الادّعاءات المُتحقَّق منها فقط. لا jwt.decode في أي معالج:
+  // decode لا يتحقّق من التوقيع، وأي اختلاف بينه وبين authRequired مستقبلاً
+  // (cookie/query token) يكشف sid لمستخدم آخر في القائمة.
+  req.auth = { sub: p.sub, sid: p.sid || null, ver: p.ver ?? 0 };
   next();
 }
 
@@ -233,9 +237,9 @@ router.post("/login", async (req, res) => {
 // قائمة الأجهزة/الجلسات الحية (أسبوع 4 — نمط Signal «Linked devices»):
 // الجلسة الحالية بعلامة current (مقارنة sid التوكن بعد التحقق في authRequired)
 router.get("/sessions", authRequired, (req, res) => {
-  const claims = jwt.decode(req.headers.authorization?.slice(7) || "") || {};
+  const curSid = (req.auth && req.auth.sid) || null; // /* PATCH:item3-req-auth-claims */
   const rows = db.prepare("SELECT id, device, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at = 0 ORDER BY last_seen DESC").all(req.user.id);
-  res.json({ sessions: rows.map(s => ({ id: s.id, device: s.device, created_at: s.created_at, last_seen: s.last_seen, current: s.id === claims.sid })) });
+  res.json({ sessions: rows.map(s => ({ id: s.id, device: s.device, created_at: s.created_at, last_seen: s.last_seen, current: s.id === curSid })) });
 });
 
 // طرد جهاز واحد (نمط Signal «Sign out from this device»): سحب sid واحد —
@@ -247,7 +251,7 @@ router.delete("/sessions/:sid", authRequired, (req, res) => {
   if (!row || row.user_id !== req.user.id) return res.status(404).json({ error: "not found" });
   if (row.revoked_at > 0) return res.status(404).json({ error: "not found" });
   db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(Date.now(), sid);
-  res.json({ ok: true, revoked: sid, current: sid === (jwt.decode(req.headers.authorization?.slice(7) || "") || {}).sid });
+  res.json({ ok: true, revoked: sid, current: sid === ((req.auth && req.auth.sid) || null) });
 });
 
 // خروج من كل الأجهزة (P6 — نمط Signal/WhatsApp): رفع token_version يموت به
