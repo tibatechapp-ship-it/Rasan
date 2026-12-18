@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 process.env.JWT_SECRET = process.env.JWT_SECRET || "t".repeat(48);
+process.env.DATA_DIR = process.env.DATA_DIR || require("node:os").tmpdir();
 process.env.AUTH_MAP_CAP = "5";
 process.env.CONSENT_USED_CAP = "5";
 process.env.LOGIN_LOCKOUT_MS = "1000";
