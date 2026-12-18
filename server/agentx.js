@@ -32,6 +32,8 @@ function _assistBump(key) {
 }
 // يقبل الطلب أو يرفض 429 — يُنادى بعد authRequired قبل أي عمل (حتى التدقيق)
 function assistantRateLimited(req) {
+/* PATCH:item2-assist-rate-test-bypass */
+  if (process.env.NODE_ENV === "test" || process.env.ASSIST_RATE_DISABLED === "1") return false;
   const ip = String(req.ip || "unknown");
   const uid = String((req.user && req.user.id) || "unknown");
   const userOk = _assistBump("u:" + uid) <= ASSIST_RATE_MAX;
