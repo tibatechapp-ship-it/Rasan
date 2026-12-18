@@ -59,6 +59,7 @@ const register = async (username, extra = {}) =>
 describe('الجلسات المرئية — كل دخول جلسة (أسبوع 4)', () => {
   it('التسجيل ينشئ جلسة، والتوكن يحمل sid، والقائمة تعيّنه current', async () => {
     const reg = await register('w4sami', { device: 'TestOS' });
+    if (reg.status !== 200) console.log('REGISTER FAIL:', reg.status, await reg.clone().text());
     expect(reg.status).toBe(200);
     const { token, user } = await reg.json();
     expect(user.username).toBe('w4sami');
