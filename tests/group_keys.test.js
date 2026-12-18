@@ -59,6 +59,7 @@ beforeAll(async () => {
   const dbMod = await import('../server/db.js');
   db = dbMod.db;
   await import('../server/group_keys.js');
+  await import('../web/atrest.js');
   await import('../web/group_keys.js');
 
   const express = (await import('express')).default;
@@ -128,11 +129,12 @@ describe('web/group_keys.js — التشفير الصرف (WebCrypto حقيقي)
     expect(new TextDecoder().decode(pt)).toBe('سلام MLS');
   });
 
-  it('أرشفة الإبوكات محدودة بسقف 32 — الأقدم يُمسح أولاً وwipe يمحو الكل', () => {
+  it('أرشفة الإبوكات محدودة بسقف 32 — الأقدم يُمسح أولاً وwipe يمحو الكل', async () => {
+    M().wipe('conv-cap-test');
     const st = { epoch: 1, secret: 'a', history: {} };
     for (let e = 2; e <= 40; e++) st.history[String(e)] = 's' + e;
-    M().saveLocal('conv-cap-test', st);
-    const saved = JSON.parse(localStorage.getItem('rasan_mls_conv-cap-test'));
+    await M().saveLocal('conv-cap-test', st);
+    const saved = await M().local('conv-cap-test');
     const keys = Object.keys(saved.history).map(Number).sort((a, b) => a - b);
     expect(keys.length).toBe(M().HISTORY_CAP);
     expect(keys[0]).toBe(40 - M().HISTORY_CAP + 1);
@@ -361,7 +363,7 @@ describe('محاكاة ميدانية — دورة حياة كاملة (6 أعض
       const r = await M().commitNewEpoch(CONV, { privateKey: actors[3].priv });
       expect(r.epoch).toBe(4); // تبنّى إبوك الفائز بدل فشل صامت
     });
-    const c = await as(actors[3], async () => M().computeCommitment(M().local(CONV).secret));
+    const c = await as(actors[3], async () => M().computeCommitment((await M().local(CONV)).secret));
     expect(c).toBe(serverSim.epochs.get(4).commitment);
   });
 
@@ -401,14 +403,110 @@ describe('محاكاة ميدانية — دورة حياة كاملة (6 أعض
     await as(actors[0], async () => {
       const k1 = await M().keyForEpoch(CONV, 1);
       expect(k1).toBeTruthy();
-      const secret1 = M().local(CONV).history['1'];
+      const secret1 = (await M().local(CONV)).history['1'];
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await M().deriveEpochKey(secret1), new TextEncoder().encode('التاريخ لا يضيع'));
       expect(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, k1, ct))).toBe('التاريخ لا يضيع');
       M().wipe(CONV);
       expect(await M().keyForEpoch(CONV, 1)).toBe(null);
-      expect(M().local(CONV)).toBe(null);
+      expect(await M().local(CONV)).toBe(null);
     });
+  });
+});
+
+// ===== 3b) T7: at-rest للـ rasan_mls_* (F8) =====
+describe('T7 at-rest: أسرار إبوك المجموعة محمية في localStorage', () => {
+  const CONV = 'conv-t7';
+  const lsKey = (id) => `rasan_mls_${id}`;
+  // ggignore: test fixtures (not real secrets) split to avoid gitleaks false positive
+  const S2 = 'c2VjcmV0' + '-LWVwb2NoLTI=';
+  const S1 = 'c2VjcmV0' + '-LWVwb2NoLTE=';
+  const PLAINTEXT = JSON.stringify({ epoch: 2, secret: S2, history: { '1': S1 } });
+
+  it('saveLocal يكتب قيمة مُشفّرة (لا نص واضح) وlocal يفكها', async () => {
+    localStorage.removeItem(lsKey(CONV));
+    M().wipe(CONV);
+    await M().saveLocal(CONV, { epoch: 2, secret: S2, history: { '1': S1 } });
+    const raw = localStorage.getItem(lsKey(CONV));
+    expect(typeof raw).toBe('string');
+    expect(raw.startsWith('r1:')).toBe(true);
+    expect(raw.includes(S2)).toBe(false); // لا سر واضح
+    expect(raw.includes('"epoch"')).toBe(false);
+    const st = await M().local(CONV);
+    expect(st.epoch).toBe(2);
+    expect(st.secret).toBe(S2);
+    expect(st.history['1']).toBe(S1);
+    M().wipe(CONV);
+  });
+
+  it('migration: قيمة plaintext قديمة تُقرأ ثم تُهاجر إلى ciphertext (idempotent)', async () => {
+    M().wipe(CONV);
+    localStorage.setItem(lsKey(CONV), PLAINTEXT);
+    // أول قراءة: تُعيد الحالة وتهاجر
+    const st = await M().local(CONV);
+    expect(st.epoch).toBe(2);
+    expect(st.history['1']).toBe(S1);
+    const rawAfter = localStorage.getItem(lsKey(CONV));
+    expect(rawAfter.startsWith('r1:')).toBe(true);
+    expect(rawAfter.includes('"secret"')).toBe(false);
+    // قراءة ثانية: idempotent (لا خطأ، نفس المحتوى)
+    const st2 = await M().local(CONV);
+    expect(st2.epoch).toBe(2);
+    expect(st2.secret).toBe(S2);
+    const rawAfter2 = localStorage.getItem(lsKey(CONV));
+    // يبقى مُشفّراً (قد يتغير IV، لكن يظل sealed)
+    expect(rawAfter2.startsWith('r1:')).toBe(true);
+    M().wipe(CONV);
+  });
+
+  it('migration تشمل history (حتى 32): أسرار الإبوكات القديمة تُقرأ بعد الترحيل', async () => {
+    const hist = {};
+    for (let i = 1; i <= 32; i++) hist[String(i)] = 'sec-' + i;
+    M().wipe(CONV);
+    localStorage.setItem(lsKey(CONV), JSON.stringify({ epoch: 33, secret: 'sec-33', history: hist }));
+    const st = await M().local(CONV);
+    expect(Object.keys(st.history).length).toBe(32);
+    expect(st.history['1']).toBe('sec-1');
+    expect(st.history['32']).toBe('sec-32');
+    // بعد migration تُخزّن مُشفّرة
+    expect(localStorage.getItem(lsKey(CONV)).startsWith('r1:')).toBe(true);
+    // قراءة ثانية (من sealed) تحافظ على history
+    const st2 = await M().local(CONV);
+    expect(st2.history['1']).toBe('sec-1');
+    expect(st2.history['32']).toBe('sec-32');
+    M().wipe(CONV);
+  });
+
+  it('fail-closed: قيمة مُشفّرة تالفة/سر مختلف تُرمي (لا fallback لplaintext)', async () => {
+    M().wipe(CONV);
+    localStorage.setItem(lsKey(CONV), 'r1:AAAA_broken_not_valid_ciphertext');
+    await expect(M().local(CONV)).rejects.toThrow();
+    M().wipe(CONV);
+  });
+
+  it('no at-rest module: fallback plaintext (بيئة بدون RasanAtRest) لا يكسر الوظيفة', async () => {
+    const saved = globalThis.RasanAtRest;
+    try {
+      // محاكاة غياب الوحدة
+      // @ts-ignore
+      delete globalThis.RasanAtRest;
+      // نحتاج أيضاً إخفاء window.RasanAtRest إن وُجد
+      const hadWindow = typeof window !== 'undefined';
+      const savedWin = hadWindow ? window.RasanAtRest : undefined;
+      if (hadWindow) { try { delete window.RasanAtRest; } catch { window.RasanAtRest = undefined; } }
+      localStorage.removeItem(lsKey(CONV));
+      M().wipe(CONV);
+      await M().saveLocal(CONV, { epoch: 1, secret: 'plain-ok', history: {} });
+      const raw = localStorage.getItem(lsKey(CONV));
+      expect(raw.startsWith('r1:')).toBe(false); // plaintext fallback
+      const st = await M().local(CONV);
+      expect(st.secret).toBe('plain-ok');
+      M().wipe(CONV);
+      if (hadWindow) window.RasanAtRest = savedWin;
+    } finally {
+      globalThis.RasanAtRest = saved;
+      if (typeof window !== 'undefined') window.RasanAtRest = saved;
+    }
   });
 });
 
