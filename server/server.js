@@ -64,6 +64,8 @@ const TRUST_PROXY_HOPS = (() => {
 })();
 app.set("trust proxy", TRUST_PROXY_HOPS);
 app.use(security.securityHeaders);
+/* PATCH:itemD2-https-mount */
+app.use(security.requireHttps);
 app.use(security.requireJson);
 // F5: مظاريف device_sync (حتى 70KB) ونسخ device_backups (حتى 1.4MB) تتجاوز
 // حد 64kb العام. نرفع الحد لهذين المسارين فقط قبل المحلّل العام — express

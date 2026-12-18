@@ -1,3 +1,14 @@
+/* PATCH:itemD2-require-https */
+const PROTECTED_HTTP_EXEMPT = new Set(["/health"]);
+function requireHttps(req, res, next) {
+  if (process.env.NODE_ENV !== "production") return next();
+  if (req.secure) return next(); // express يحسبها من trust proxy — لا قراءة يدوية للترويسة
+  if (PROTECTED_HTTP_EXEMPT.has(req.path)) return next();
+  const host = String(req.headers.host || "").replace(/[^A-Za-z0-9.:\-\[\]]/g, "");
+  if (!host) return res.status(400).json({ error: "https required" });
+  return res.redirect(308, "https://" + host + req.originalUrl);
+}
+
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 
@@ -57,4 +68,4 @@ function requireJson(req, res, next) {
   next();
 }
 
-module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, errorHandler, requireJson };
+module.exports = { requireHttps, securityHeaders, authLimiter, apiLimiter, uploadLimiter, errorHandler, requireJson };
