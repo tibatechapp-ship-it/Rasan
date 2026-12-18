@@ -51,7 +51,18 @@ function shiftOuterTime(realMs) {
   return shifted > 0 ? shifted : 1;
 }
 
-app.set("trust proxy", 1);
+/* PATCH:item1-trust-proxy */
+// trust proxy: عدد الوثوقيّات (hops) قبل التطبيق — لا true. القيمة true تعني
+// ثقة بكل X-Forwarded-For بما فيها ما يرسله العميل، فيختار المهاجم req.ip
+// وبالتالي يتجاوز rateLimit()/loginLocked(). الرقم الصريح يعتمد فقط آخر N
+// عناوين من اليمين (وكلها من وكلائنا). Render = 1، CDN+LB = 2.
+const TRUST_PROXY_HOPS = (() => {
+  const raw = process.env.TRUST_PROXY_HOPS;
+  if (raw === undefined || raw === "") return 1;
+  if (!/^[0-9]+$/.test(String(raw).trim())) throw new Error("TRUST_PROXY_HOPS must be a non-negative integer");
+  return Number(String(raw).trim());
+})();
+app.set("trust proxy", TRUST_PROXY_HOPS);
 app.use(security.securityHeaders);
 app.use(security.requireJson);
 // F5: مظاريف device_sync (حتى 70KB) ونسخ device_backups (حتى 1.4MB) تتجاوز

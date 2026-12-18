@@ -62,7 +62,7 @@ function ensureDemoAccounts() {
   for (const username of DEMO_USERNAMES) {
     const exists = db.prepare("SELECT id, is_demo FROM users WHERE username = ?").get(username);
     if (exists) {
-      if (!exists.is_demo) console.warn(`[demo] «${username}» مملوك لحساب حقيقي — تجاوز الزرع`);
+      if (!exists.is_demo) console.warn(`[demo] user_id=${exists.id} مملوك لحساب حقيقي — تجاوز الزرع`);
       else db.prepare("UPDATE users SET is_demo = 1 WHERE id = ?").run(exists.id);
       continue;
     }

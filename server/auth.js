@@ -45,6 +45,7 @@ function revokeAllSessions(userId) {
   db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = 0").run(Date.now(), userId);
 }
 if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is required in production');
+if (process.env.JWT_SECRET.length < 32) throw new Error('JWT_SECRET must be at least 32 chars');
 const JWT_SECRET = process.env.JWT_SECRET || "dev-only-change-me";
 const JWT_EXPIRES = "30d";
 
@@ -56,7 +57,7 @@ function rateLimit(ip) {
   const now = Date.now();
   const r = RATE.get(ip) || { c: 0, reset: now + 15 * 60 * 1000 };
   if (now > r.reset) { r.c = 0; r.reset = now + 15 * 60 * 1000; }
-  r.c++; RATE.set(ip, r);
+  r.c++; RATE.set(ip, r); if (RATE.size > AUTH_MAP_CAP) capMap(RATE);
   return r.c <= RATE_MAX;
 }
 
@@ -66,30 +67,82 @@ function rateLimit(ip) {
 // وحده لا يمنع بوتات متعددة). القفل في الذاكرة ويموت بإعادة التشغيل — بلا
 // تخزين دائم، والنافذة قابلة للضبط للبيئات الاختبارية عبر LOGIN_LOCKOUT_MS.
 const LOGIN_MAX_FAILS = 5;
+const LOGIN_MAX_GLOBAL = Number(process.env.LOGIN_MAX_GLOBAL) > 0 ? Number(process.env.LOGIN_MAX_GLOBAL) : 50;
 const LOGIN_LOCKOUT_MS = Number(process.env.LOGIN_LOCKOUT_MS) > 0 ? Number(process.env.LOGIN_LOCKOUT_MS) : 15 * 60 * 1000;
-const LOGIN_LOCKS = new Map(); // username(lower) -> { fails, lockedUntil }
+const LOGIN_GLOBAL_LOCKOUT_MS = Number(process.env.LOGIN_GLOBAL_LOCKOUT_MS) > 0 ? Number(process.env.LOGIN_GLOBAL_LOCKOUT_MS) : 60 * 60 * 1000;
+const LOGIN_LOCKS = new Map();  // username(lower)|ip -> { fails, lockedUntil }
+const LOGIN_GLOBAL = new Map(); // username(lower)    -> { fails, lockedUntil }
+/* PATCH:item6-maps-cap */
 
-function loginLocked(username) {
-  const k = String(username || "").toLowerCase();
+const AUTH_MAP_CAP = Number(process.env.AUTH_MAP_CAP) > 0 ? Number(process.env.AUTH_MAP_CAP) : 10000;
+const AUTH_SWEEP_MS = 60 * 1000;
+
+/* PATCH:item6b-capmap-locked */
+// لا نطرد قفلاً نشطاً: نحذف الأقدم غير المقفول أولاً، ثم المقفول فقط عند الضرورة.
+function capMap(map, cap = AUTH_MAP_CAP) {
+  if (map.size <= cap) return;
+  const now = Date.now();
+  let need = map.size - cap;
+  for (const [k, v] of map) {
+    if (need <= 0) break;
+    if (!(v && typeof v === "object" && v.lockedUntil > now)) { map.delete(k); need--; }
+  }
+  if (need <= 0) return;
+  for (const k of map.keys()) {
+    if (need <= 0) break;
+    map.delete(k); need--;
+  }
+}
+
+const _authSweeper = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of RATE) { if (v && now > v.reset) RATE.delete(k); }
+  for (const [k, v] of LOGIN_LOCKS) {
+    if (v && v.lockedUntil > 0 && now > v.lockedUntil) LOGIN_LOCKS.delete(k);
+    else if (v && v.lockedUntil === 0 && v.fails === 0) LOGIN_LOCKS.delete(k);
+  }
+  for (const [k, v] of LOGIN_GLOBAL) {
+    if (v && v.lockedUntil > 0 && now > v.lockedUntil) LOGIN_GLOBAL.delete(k);
+    else if (v && v.lockedUntil === 0 && v.fails === 0) LOGIN_GLOBAL.delete(k);
+  }
+  capMap(RATE); capMap(LOGIN_LOCKS); capMap(LOGIN_GLOBAL);
+}, AUTH_SWEEP_MS);
+if (typeof _authSweeper.unref === "function") _authSweeper.unref();
+
+
+function loginLocked(username, ip) {
+  const uk = String(username || "").toLowerCase();
+  const now = Date.now();
+  const grec = LOGIN_GLOBAL.get(uk);
+  if (grec && grec.lockedUntil > now) return { locked: true, retry_after_ms: grec.lockedUntil - now };
+  const k = uk + "|" + (ip || "unknown");
   const rec = LOGIN_LOCKS.get(k);
   if (!rec) return { locked: false, retry_after_ms: 0 };
-  const now = Date.now();
   if (rec.lockedUntil > now) return { locked: true, retry_after_ms: rec.lockedUntil - now };
-  if (rec.lockedUntil > 0) LOGIN_LOCKS.delete(k); // انتهى القفل — بداية نظيفة
+  if (rec.lockedUntil > 0) LOGIN_LOCKS.delete(k);
   return { locked: false, retry_after_ms: 0 };
 }
 
-function recordLoginFail(username) {
-  const k = String(username || "").toLowerCase();
+function recordLoginFail(username, ip) {
+  const uk = String(username || "").toLowerCase();
   const now = Date.now();
+  const k = uk + "|" + (ip || "unknown");
   const rec = LOGIN_LOCKS.get(k) || { fails: 0, lockedUntil: 0 };
   rec.fails++;
   if (rec.fails >= LOGIN_MAX_FAILS) { rec.lockedUntil = now + LOGIN_LOCKOUT_MS; rec.fails = 0; }
   LOGIN_LOCKS.set(k, rec);
+  const grec = LOGIN_GLOBAL.get(uk) || { fails: 0, lockedUntil: 0 };
+  grec.fails++;
+  if (grec.fails >= LOGIN_MAX_GLOBAL) { grec.lockedUntil = now + LOGIN_GLOBAL_LOCKOUT_MS; grec.fails = 0; }
+  LOGIN_GLOBAL.set(uk, grec);
+  if (LOGIN_LOCKS.size > AUTH_MAP_CAP) capMap(LOGIN_LOCKS);
+  if (LOGIN_GLOBAL.size > AUTH_MAP_CAP) capMap(LOGIN_GLOBAL);
 }
 
-function recordLoginSuccess(username) {
-  LOGIN_LOCKS.delete(String(username || "").toLowerCase());
+function recordLoginSuccess(username, ip) {
+  const uk = String(username || "").toLowerCase();
+  LOGIN_LOCKS.delete(uk + "|" + (ip || "unknown"));
+  LOGIN_GLOBAL.delete(uk);
 }
 
 function validateUsername(u) {
@@ -102,10 +155,8 @@ const RESERVED_USERNAMES = new Set(["demo", "demo1", "demo2", "demo3"]);
 function validatePassword(p) {
   return typeof p === "string" && p.length >= 6 && p.length <= 72;
 }
-function validatePublicKey(k) {
-  if (typeof k !== "string" || k.length < 80 || k.length > 200) return false;
-  try { return atob(k).length === 65; } catch { return false; }
-}
+const { validateP256PublicKey } = require("./keys");
+const validatePublicKey = validateP256PublicKey;
 
 function signToken(user, sid) {
   // ver = token_version: يُرفع عند تغيير كلمة المرور أو «خروج من كل الأجهزة»
@@ -115,10 +166,10 @@ function signToken(user, sid) {
   const ver = user.token_version ?? 0;
   const claims = { sub: user.id, username: user.username, ver };
   if (sid) claims.sid = sid;
-  return jwt.sign(claims, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  return jwt.sign(claims, JWT_SECRET, { expiresIn: JWT_EXPIRES, algorithm: "HS256" });
 }
 function verifyToken(token) {
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
+  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }); } catch { return null; }
 }
 function authRequired(req, res, next) {
   const h = req.headers.authorization || "";
@@ -167,13 +218,13 @@ router.post("/login", async (req, res) => {
   if (!username || !password) return res.status(400).json({ error: "invalid payload" });
   // قفل الحساب (P6): يُفحص قبل أي استعلام — والمؤقت يُعاد للـ 429 حتى لا يساعد
   // المهاجم على تقدير متى ينتهي القفل بدقة.
-  const lock = loginLocked(username);
+  const lock = loginLocked(username, req.ip);
   if (lock.locked) return res.status(429).json({ error: "account locked", retry_after_ms: lock.retry_after_ms });
   const row = db.prepare("SELECT * FROM users WHERE username = ?").get(username.trim());
   if (!row) return res.status(401).json({ error: "wrong credentials" });
   const ok = await bcrypt.compare(password, row.password_hash);
-  if (!ok) { recordLoginFail(username); return res.status(401).json({ error: "wrong credentials" }); }
-  recordLoginSuccess(username);
+  if (!ok) { recordLoginFail(username, req.ip); return res.status(401).json({ error: "wrong credentials" }); }
+  recordLoginSuccess(username, req.ip);
   const user = { id: row.id, username: row.username, locale: row.locale, public_key: row.public_key, created_at: row.created_at, token_version: row.token_version ?? 0, is_demo: !!row.is_demo };
   const device = validateDevice(req.body?.device) || coarseDevice(req.headers["user-agent"]);
   res.json({ token: signToken(user, createSession(user.id, device)), user });
@@ -265,4 +316,4 @@ router.delete("/key-backup", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router, verifyToken, JWT_SECRET, authRequired, loginLocked, recordLoginFail, recordLoginSuccess, LOGIN_LOCKOUT_MS, LOGIN_MAX_FAILS, signToken, RESERVED_USERNAMES, createSession, revokeAllSessions, generateSid, coarseDevice, validateDevice, SESSIONS_CAP, LAST_SEEN_MASK_MS, RATE_MAX };
+module.exports = { router, verifyToken, JWT_SECRET, authRequired, loginLocked, recordLoginFail, recordLoginSuccess, LOGIN_LOCKOUT_MS, LOGIN_MAX_FAILS, signToken, RESERVED_USERNAMES, createSession, revokeAllSessions, generateSid, coarseDevice, validateDevice, SESSIONS_CAP, LAST_SEEN_MASK_MS, RATE_MAX, AUTH_MAP_CAP, RATE, LOGIN_LOCKS, LOGIN_GLOBAL, capMap };
