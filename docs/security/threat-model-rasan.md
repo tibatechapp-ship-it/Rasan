@@ -18,7 +18,7 @@ zero runtime dependencies except vendored qrcode-generator (MIT, ~20KB).
 | T4 | LOW | HKDF empty salt | OPEN (low risk) | — |
 | T5 | OK | IV birthday bound | SAFE | analysis |
 | T6 | OK | Recovery code 192-bit + 600k PBKDF2 | SAFE | — |
-| T7 | LOW | Group key extractable | OPEN | — |
+| T7 | LOW | Group key extractable (at-rest localStorage) | **MITIGATED (F8, local at-rest)** — أسرار إبوك المجموعة `rasan_mls_*` (الحالي + `history` حتى 32) تُشفَّر عبر RasanAtRest (PBKDF2-SHA256 600k + AES-GCM-256) بدل plaintext؛ migration تلقائية عند أول قراءة (idempotent)؛ فشل الفك fail-closed (throw، بلا fallback). **حدود:** يحمي تفريغ/نسخ localStorage فقط؛ لا يحمي من XSS داخل الأصل ولا جهاز مخترق بالكامل (سر الجهاز في localStorage). لا يعالج سرقة مفتاح هوية بعيداً ولا KCI؛ T10 (rotation/UI إبطال) يبقى PARTIAL. |
 | T8 | MED | No sender identity binding | **MITIGATED** | `senderId` داخل AAD لكل رسالة مرسلة في `web/app.js` — انتحال مرسل = فشل فك |
 | T9 | INFO | state.myKeys verify | ADDRESSED | — |
 | T10 | MED | No key pinning/rotation | **PARTIAL** | TOFU pins; no rotation UI |

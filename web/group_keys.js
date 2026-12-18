@@ -36,25 +36,79 @@ window.RasanGroupKeys = (() => {
   const lsKey = (convId) => `rasan_mls_${convId}`;
   const keyCache = new Map(); // "convId:epoch" -> CryptoKey (ذاكرة جلسة فقط)
 
-  function local(convId) {
-    try { return JSON.parse(localStorage.getItem(lsKey(convId)) || "null"); } catch { return null; }
+  // F8/T7: تأمين at-rest لأسرار إبوك المجموعة (localStorage). مسار الكتابة
+  // يُشفّر عبر RasanAtRest إن وُجد؛ مسار القراءة يهاجر النص القديم بشفافية
+  // (idempotent) لكنه fail-closed: قيمة مُشفّرة تفشل فكّها = throw (لا fallback).
+  const _atrest = () => (typeof RasanAtRest !== "undefined" && RasanAtRest) ? RasanAtRest : null;
+  const _isSealed = (v) => typeof v === "string" && v.startsWith("r1:");
+  const _locks = new Map(); // serialize per-conv read/write (race-safe in this context)
+  async function _withLock(convId, fn) {
+    const prev = _locks.get(convId) || Promise.resolve();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    _locks.set(convId, prev.catch(() => {}).then(() => gate));
+    await prev.catch(() => {});
+    try { return await fn(); } finally { release(); if (_locks.get(convId) === gate) _locks.delete(convId); }
   }
-  function saveLocal(convId, st) {
-    if (st && st.history) {
-      const entries = Object.entries(st.history)
-        .map(([e, s]) => ({ e: Number(e), s }))
-        .filter((x) => x.e > 0 && typeof x.s === "string")
-        .sort((a, b) => a.e - b.e);
-      while (entries.length > HISTORY_CAP) entries.shift();
-      st.history = Object.fromEntries(entries.map((x) => [String(x.e), x.s]));
+
+  async function _readLocalRaw(convId) {
+    let raw = null;
+    try { raw = localStorage.getItem(lsKey(convId)); } catch { raw = null; }
+    if (raw == null) return null;
+    if (_isSealed(raw)) {
+      const ar = _atrest();
+      if (!ar) throw new Error("mls: at-rest sealed but RasanAtRest unavailable");
+      const opened = await ar.open(raw);
+      if (opened == null) throw new Error("mls: at-rest decrypt failed (fail-closed)");
+      try { return JSON.parse(opened); } catch { throw new Error("mls: at-rest payload corrupted"); }
     }
-    localStorage.setItem(lsKey(convId), JSON.stringify(st));
+    // legacy plaintext (migration path)
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  async function _writeLocalRaw(convId, st) {
+    const json = JSON.stringify(st);
+    const ar = _atrest();
+    if (ar) {
+      const sealed = await ar.seal(json);
+      localStorage.setItem(lsKey(convId), sealed);
+      return;
+    }
+    // no at-rest module: keep legacy plaintext (test/runtime without atrest.js)
+    localStorage.setItem(lsKey(convId), json);
+  }
+
+  async function local(convId) {
+    return _withLock(convId, async () => {
+      const st = await _readLocalRaw(convId);
+      if (!st) return null;
+      // migration: plaintext -> sealed on first read (idempotent)
+      let raw = null;
+      try { raw = localStorage.getItem(lsKey(convId)); } catch {}
+      if (raw != null && !_isSealed(raw) && _atrest()) {
+        try { await _writeLocalRaw(convId, st); } catch (e) { console.error("mls at-rest migrate failed:", e); }
+      }
+      return st;
+    });
+  }
+  async function saveLocal(convId, st) {
+    return _withLock(convId, async () => {
+      if (st && st.history) {
+        const entries = Object.entries(st.history)
+          .map(([e, s]) => ({ e: Number(e), s }))
+          .filter((x) => x.e > 0 && typeof x.s === "string")
+          .sort((a, b) => a.e - b.e);
+        while (entries.length > HISTORY_CAP) entries.shift();
+        st.history = Object.fromEntries(entries.map((x) => [String(x.e), x.s]));
+      }
+      await _writeLocalRaw(convId, st);
+    });
   }
   function wipe(convId) {
     localStorage.removeItem(lsKey(convId));
     for (const k of [...keyCache.keys()]) if (k.startsWith(convId + ":")) keyCache.delete(k);
   }
-  function localEpoch(convId) { return local(convId)?.epoch || 0; }
+  async function localEpoch(convId) { const st = await local(convId); return st?.epoch || 0; }
 
   // api() يُحقن من app.js (توكن المصادقة يعيش هناك) — بلا حقن تعمل دوال التشفير الصرفة فقط
   let _api = null;
@@ -81,7 +135,7 @@ window.RasanGroupKeys = (() => {
   async function keyForEpoch(convId, epoch) {
     const k = keyCache.get(convId + ":" + epoch);
     if (k) return k;
-    const st = local(convId);
+    const st = await local(convId);
     const secret = st?.epoch === epoch ? st.secret : st?.history?.[String(epoch)];
     if (!secret) return null;
     const key = await deriveEpochKey(secret);
@@ -122,7 +176,7 @@ window.RasanGroupKeys = (() => {
   // تبنّي إبوك منشور: جلب غلافي → فك → تحقق commitment → أرشفة السابق → اشتقاق المفتاح
   async function adopt(convId, myKeys, epoch) {
     if (!_api) throw new Error("mls: api not injected");
-    const st = local(convId);
+    const st = await local(convId);
     if (st && st.epoch === epoch) {
       return { key: await keyForEpoch(convId, epoch), epoch };
     }
@@ -133,7 +187,7 @@ window.RasanGroupKeys = (() => {
     if (commitment !== payload.commitment) throw new Error("mls: commitment mismatch"); // عبث أو غلاف فاسد
     const hist = { ...(st?.history || {}) };
     if (st?.epoch && st?.secret) hist[String(st.epoch)] = st.secret;
-    saveLocal(convId, { epoch, secret, history: hist });
+    await saveLocal(convId, { epoch, secret, history: hist });
     const key = await deriveEpochKey(secret);
     keyCache.set(convId + ":" + epoch, key);
     return { key, epoch, commitment };
@@ -144,7 +198,7 @@ window.RasanGroupKeys = (() => {
     if (!_api) throw new Error("mls: api not injected");
     const stateResp = await _api(`/api/conversations/${convId}/mls/state`);
     const serverEpoch = stateResp.epoch || 0;
-    const prev = local(convId);
+    const prev = await local(convId);
     // لو تخلّفت عن الخادم (أوفلاين أثناء commit سابق) تبنّى الحالي أولاً — لا قفز في السلسلة
     if (prev && prev.epoch && prev.epoch < serverEpoch) {
       try { return await adopt(convId, myKeys, serverEpoch); } catch { /* لا غلاف لي — أكمل بإبوك جديد */ }
@@ -171,7 +225,7 @@ window.RasanGroupKeys = (() => {
     }
     const hist = { ...(prev?.history || {}) };
     if (prev?.epoch && prev?.secret) hist[String(prev.epoch)] = prev.secret;
-    saveLocal(convId, { epoch: serverEpoch + 1, secret: secretB64, history: hist });
+    await saveLocal(convId, { epoch: serverEpoch + 1, secret: secretB64, history: hist });
     const key = await deriveEpochKey(secretB64);
     keyCache.set(convId + ":" + (serverEpoch + 1), key);
     return { key, epoch: serverEpoch + 1 };
