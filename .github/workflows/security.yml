@@ -1,0 +1,31 @@
+name: security
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: install
+        run: if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi
+      - name: audit
+        run: npm audit --audit-level=high || true
+      - name: syntax
+        run: for f in *.js test/*.js; do node --check "$f"; done
+      - name: tests
+        run: npm test
+      - name: policy asserts
+        run: |
+          grep -q 'TRUST_PROXY_HOPS' server.js
+          ! grep -q 'jwt\.decode(' auth.js
+          grep -q 'requireHttps' security.js
