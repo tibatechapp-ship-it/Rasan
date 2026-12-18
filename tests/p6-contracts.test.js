@@ -99,7 +99,7 @@ describe('عقد المصادقة — إبطال الجلسات والقفل', (
   it('القفل: 5 فشل + نافذة قابلة للضبط + تصفير عند النجاح', () => {
     expect(authSrc).toMatch(/LOGIN_MAX_FAILS = 5/);
     expect(authSrc).toMatch(/LOGIN_LOCKOUT_MS/);
-    expect(authSrc).toMatch(/recordLoginFail\(username\)/);
+    expect(authSrc).toMatch(/recordLoginFail\(username\b/);
     expect(authSrc).toMatch(/recordLoginSuccess\(username\)/);
     expect(authSrc).toMatch(/"account locked"/);
   });

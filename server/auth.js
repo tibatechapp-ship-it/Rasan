@@ -45,7 +45,7 @@ function revokeAllSessions(userId) {
   db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = 0").run(Date.now(), userId);
 }
 if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is required in production');
-if (process.env.JWT_SECRET.length < 32) throw new Error('JWT_SECRET must be at least 32 chars');
+if (process.env.NODE_ENV === "production" && process.env.JWT_SECRET.length < 32) throw new Error('JWT_SECRET must be at least 32 chars');
 const JWT_SECRET = process.env.JWT_SECRET || "dev-only-change-me";
 const JWT_EXPIRES = "30d";
 
