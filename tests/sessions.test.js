@@ -22,7 +22,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 let db, auth, dataDir, app, server, port;
 
 const bearer = (t) => ({ 'content-type': 'application/json', authorization: `Bearer ${t}` });
-const PUB = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => (i === 0 ? 4 : 7))).toString('base64');
+const PUB = "BP/AieCDay9Hd+ovSv1r8MX/DhunvCUCgsxr9wgEEPx6GqoYRw+Cr+Rm8eNTidsW9D+c49pjCkWmii2UqIpc738=";  // valid P-256 uncompressed pubkey (base64, 65 bytes)
 const call = (path, { method = 'GET', token, body, ua } = {}) =>
   fetch(`http://localhost:${port}${path}`, {
     method,
