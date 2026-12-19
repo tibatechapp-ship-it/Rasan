@@ -1,43 +1,43 @@
-// v1/v2 deprecation gate — MIN_AAD_VERSION (default 1 = no change).
-// Unset/1 → v1/v2/v3/v4 كلها مقبولة. 3 → v1/v2 تُرفض. 999 → كل شيء يُرفض.
 import { describe, it, expect } from 'vitest';
+import aadGate from '../server/aad-gate.js';
+const { enforceMinAadVersion } = aadGate;
 
-// نحاكي سلوك البوابة فقط (لا نحتاج server اتصال).
-const gate = (aadVersion, env = {}) => {
-  const MIN = Number(env.MIN_AAD_VERSION) || 1;
-  return aadVersion < MIN ? { rejected: true, reason: 'aad_version_deprecated', min: MIN } : { rejected: false };
-};
+function run(aadVersion, env) {
+  const events = [];
+  const ok = enforceMinAadVersion(aadVersion, (e) => events.push(e), env);
+  return { ok, events };
+}
 
-describe('AAD version deprecation gate', () => {
-  it('default (unset / 1): v1/v2/v3/v4 all accepted', () => {
+describe('AAD deprecation gate (integration)', () => {
+  it('default (unset) accepts v1–v4', () => {
     for (const v of [1, 2, 3, 4]) {
-      expect(gate(v, {}).rejected).toBe(false);
-      expect(gate(v, { MIN_AAD_VERSION: '1' }).rejected).toBe(false);
+      const { ok, events } = run(v, {});
+      expect(ok).toBe(true);
+      expect(events).toEqual([]);
     }
   });
-
-  it('MIN_AAD_VERSION=3: v1 and v2 rejected; v3 and v4 accepted', () => {
+  it('MIN_AAD_VERSION=1 accepts v1–v4', () => {
+    for (const v of [1, 2, 3, 4]) {
+      expect(run(v, { MIN_AAD_VERSION: '1' }).ok).toBe(true);
+    }
+  });
+  it('MIN_AAD_VERSION=3 rejects v1/v2, accepts v3/v4', () => {
     const env = { MIN_AAD_VERSION: '3' };
-    expect(gate(1, env).rejected).toBe(true);
-    expect(gate(2, env).rejected).toBe(true);
-    expect(gate(3, env).rejected).toBe(false);
-    expect(gate(4, env).rejected).toBe(false);
+    for (const v of [1, 2]) {
+      const { ok, events } = run(v, env);
+      expect(ok).toBe(false);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({ reason: 'aad_version_deprecated', aadVersion: v, min: 3 });
+    }
+    for (const v of [3, 4]) expect(run(v, env).ok).toBe(true);
   });
-
-  it('rejection carries min + reason', () => {
-    const r = gate(1, { MIN_AAD_VERSION: '3' });
-    expect(r.reason).toBe('aad_version_deprecated');
-    expect(r.min).toBe(3);
-  });
-
-  it('MIN_AAD_VERSION=999: everything rejected (edge case)', () => {
+  it('MIN_AAD_VERSION=999 rejects everything', () => {
     for (const v of [1, 2, 3, 4]) {
-      expect(gate(v, { MIN_AAD_VERSION: '999' }).rejected).toBe(true);
+      expect(run(v, { MIN_AAD_VERSION: '999' }).ok).toBe(false);
     }
   });
-
-  it('invalid env value falls back to 1 (non-breaking default)', () => {
-    expect(gate(1, { MIN_AAD_VERSION: 'abc' }).rejected).toBe(false);
-    expect(gate(2, { MIN_AAD_VERSION: '' }).rejected).toBe(false);
+  it('invalid env value falls back to default 1', () => {
+    expect(run(1, { MIN_AAD_VERSION: 'abc' }).ok).toBe(true);
+    expect(run(2, { MIN_AAD_VERSION: '' }).ok).toBe(true);
   });
 });

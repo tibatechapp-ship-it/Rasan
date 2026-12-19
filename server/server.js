@@ -1,3 +1,4 @@
+const { enforceMinAadVersion } = require("./aad-gate");
 const express = require("express");
 const http = require("http");
 const path = require("path");
@@ -356,12 +357,8 @@ io.on("connection", (socket) => {
       ? (declaredAad === 4 ? 4 : hasRatchet ? 3 : 2)
       : 1;
 
-    // PATCH:v1v2-deprecation-gate
-    const MIN_AAD_VERSION = Number(process.env.MIN_AAD_VERSION) || 1;
-    if (aadVersion < MIN_AAD_VERSION) {
-      reject({ reason: "aad_version_deprecated", aadVersion, min: MIN_AAD_VERSION });
-      return;
-    }
+    // PATCH:v1v2-deprecation-gate (module)
+    if (!enforceMinAadVersion(aadVersion, reject)) return;
     const storedType = "text";
     let info;
     try {
