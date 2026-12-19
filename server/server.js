@@ -353,15 +353,15 @@ io.on("connection", (socket) => {
     // F4: v4 = نفس ربط v2/v3 لكن بنوع مخفي (type:sealed). الخادم يقبله فقط
     // حين يكتمل ربط الهوية (جهاز + عدّاد) — لا يوسّع سطح الثقة.
     const aadVersion = hasSeq
-/* PATCH:v1v2-deprecation-gate */
-    // سياسة إهلاك v1/v2: افتراضياً 1 (لا تغيير). المشغّل يرفع MIN_AAD_VERSION=3
-    // بعد نافذة ترحيل لرفض الرسائل القديمة بلا forward secrecy.
-    const MIN_AAD_VERSION = Number(process.env.MIN_AAD_VERSION) || 1;
-    if (aadVersion < MIN_AAD_VERSION) {
-      return reject({ reason: "aad_version_deprecated", aadVersion, min: MIN_AAD_VERSION });
-    }
       ? (declaredAad === 4 ? 4 : hasRatchet ? 3 : 2)
       : 1;
+
+    // PATCH:v1v2-deprecation-gate
+    const MIN_AAD_VERSION = Number(process.env.MIN_AAD_VERSION) || 1;
+    if (aadVersion < MIN_AAD_VERSION) {
+      reject({ reason: "aad_version_deprecated", aadVersion, min: MIN_AAD_VERSION });
+      return;
+    }
     const storedType = "text";
     let info;
     try {
