@@ -43,7 +43,7 @@ const fakeAuth = (req, res, next) => {
 const fakeIo = { to: (room) => ({ emit: (event, payload) => emitted.push({ room, event, payload }) }) };
 const bearer = (t) => ({ 'content-type': 'application/json', authorization: `Bearer ${t}` });
 // مفتاح عام صالح: 65 بايت تبدأ بـ 0x04 (نقطة EC P-256 غير مضغوطة — نفس عقد validatePublicKey)
-const PUB = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => (i === 0 ? 4 : 7))).toString('base64');
+const PUB = "BP/AieCDay9Hd+ovSv1r8MX/DhunvCUCgsxr9wgEEPx6GqoYRw+Cr+Rm8eNTidsW9D+c49pjCkWmii2UqIpc738=";
 const call = (path, { method = 'GET', token, body } = {}) =>
   fetch(`http://localhost:${port}${path}`, { method, headers: token ? bearer(token) : { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
 

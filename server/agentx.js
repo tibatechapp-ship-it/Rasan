@@ -121,6 +121,7 @@ function verifyConsentToken(secret, token, userId, conversationId) {
   if (typeof claims.iat !== "number" || claims.iat > nowS + CONSENT_CLOCK_TOLERANCE_S) return { ok: false, error: "assistant_consent_invalid" };
   if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > nowS + CONSENT_CLOCK_TOLERANCE_S)) return { ok: false, error: "assistant_consent_invalid" };
   if (typeof claims.exp !== "number" || claims.exp - claims.iat > CONSENT_MAX_AGE_S + CONSENT_CLOCK_TOLERANCE_S) return { ok: false, error: "assistant_consent_invalid" };
+  if (claims.exp < nowS) return { ok: false, error: "assistant_consent_expired" };
   if (!claims.jti || typeof claims.jti !== "string") return { ok: false, error: "assistant_consent_invalid" };
   return { ok: true, claims };
 }
