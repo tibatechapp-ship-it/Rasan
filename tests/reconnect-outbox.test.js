@@ -89,7 +89,7 @@ describe('طابور الإرسال وإعادة الاتصال', () => {
     expect(serverSrc).toMatch(/\.\.\.\(rejCid \? \{ clientId: rejCid \} : \{\}\)/);
     const handler = serverSrc.slice(serverSrc.indexOf('socket.on("message", (payload)'), serverSrc.indexOf('socket.on("message:delete"'));
     const reasons = [...handler.matchAll(/reject\(\{ reason: "([a-z0-9_]+)"/g)].map((m) => m[1]);
-    expect(reasons.length).toBe(14); // bad_counter مرتان + aad_version_deprecated: تحقق صيغة + فحص تعاقب
+    expect(reasons.length).toBe(13); // bad_counter مرتان: تحقق صيغة + فحص تعاقب
     for (const r of ["bad_nonce", "bad_counter", "bad_ratchet", "bad_ratchet_pn", "bad_x3dh_hdr", "ratchet_requires_device", "blocked", "reply_invalid", "channel_readonly", "key_version_mismatch", "bad_attachment", "bad_msg_num"]) expect(reasons).toContain(r);
     // الإرسال المباشر الوحيد المسموح داخل المعالج هو جسم المساعد reject نفسه
     expect(handler.match(/socket\.emit\("message:rejected"/g).length).toBe(1);
