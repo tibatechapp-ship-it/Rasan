@@ -128,3 +128,17 @@ sqlite3 rasan.db "PRAGMA index_list(messages);" | grep idx_msg_conv_page
   تحصل على `real_time = time` (وقتها الأصلي قبل الإزاحة) — لا فقد بيانات.
 - لا rollback مدمر: الكود الأقدم يتجاهل العمود/الفهرس الإضافيين.
 - `time` بعد F4 ليس زمن إرسال حقيقياً لأي رسالة جديدة — لا تبنِ عليه أي منطق أعمال؛ استخدم `real_time`.
+
+## سياسة إهلاك AAD v1/v2
+
+- **الأساس**: الرسائل بصيغة AAD v1 (بلا device/counter) و v2 (بلا ratchet) تبقى مقبولة للتوافق الرجعي.
+  كلتاهما بلا **forward secrecy** — أي تسريب مفتاح مستقبلي يكشف رسائل سابقة.
+- **البوابة**: `MIN_AAD_VERSION` (متغير بيئة، افتراضي `1` = لا تغيير).
+  المشغّل يرفعها إلى `3` لرفض أي رسالة v1/v2 من العملاء.
+- **الخطة المقترحة**:
+  1. الآن — `MIN_AAD_VERSION=1` (لا تغيير، الافتراضي).
+  2. 2026-Q2 — `MIN_AAD_VERSION=2` (رفض v1؛ العملاء المحدّثون يرسلون v2+).
+  3. 2026-Q3 — `MIN_AAD_VERSION=3` (رفض v1/v2؛ ratchet إلزامي).
+- **الرفض**: `message:rejected{aad_version_deprecated, aadVersion, min}`.
+  العميل يعرف أنه يجب التحديث؛ لا كسر صامت.
+- **التوثيق المرتبط**: `docs/security/threat-model-rasan.md` (T3/T11)، `SECURITY.md`.

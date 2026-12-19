@@ -40,3 +40,11 @@
   حتى الانقطاع التالي.
 - **التدقيق** (`ai_audit`) كتابة best-effort: فشلها يُسجَّل بمعدّل محدود
   ولا يُسقِط الطلب — ليست سجلاً غير قابل للفقد.
+
+## AAD v1/v2 — نافذة إهلاك
+
+- **v1** (conv+sender+type+nonce) و **v2** (conv+sender+device+type+nonce+counter) **legacy**.
+  لا forward secrecy. تُقبل للتوافق الرجعي.
+- **v3** (ratchet) و **v4** (ratchet+sealed) هما المسار الآمن.
+- **الرفض اليدوي**: `MIN_AAD_VERSION=3` في بيئة الخادم يرفض v1/v2 فوراً.
+  انظر `docs/MIGRATION.md` لخطة النافذة.
