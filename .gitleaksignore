@@ -1,0 +1,4 @@
+# False positive: test-only JWT_SECRET embedded in server/package.json test script.
+# Value is a deterministic 48-char hex used ONLY for tests (never a real secret).
+# Removed from source in a later commit; historical fingerprint allowlisted here.
+7fd0070a5689d930279d206dc7d5b924fe47a78d:server/package.json:generic-api-key:8
