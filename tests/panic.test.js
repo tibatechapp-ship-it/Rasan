@@ -134,6 +134,7 @@ describe('POST /api/account/wipe — العقد الأمني', () => {
     expect(r.status).toBe(200);
     const body = await r.json();
     expect(body.ok).toBe(true);
+    expect(body.file_cleanup_failures).toBe(0);
     expect(body.wiped.user).toBe(1);
     expect(body.wiped.messages).toBe(2); // رسالة الضحية: واحدة في المشتركة وواحدة في الفردية
     expect(body.wiped.attachments).toBe(1);
