@@ -75,7 +75,7 @@ class PushService {
 
     try {
       await _local.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('@mipmap/ic_launcher'),
           iOS: DarwinInitializationSettings(),
         ),
@@ -142,10 +142,10 @@ class PushService {
       final data = message.data;
       final body = NotificationTemplates.bodyForKind(data['kind'] as String?);
       await _local.show(
-        DateTime.now().millisecondsSinceEpoch.remainder(100000),
-        NotificationTemplates.appTitle,
-        body,
-        NotificationDetails(
+        id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
+        title: NotificationTemplates.appTitle,
+        body: body,
+        notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             _channel.id,
             _channel.name,
