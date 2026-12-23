@@ -4,8 +4,6 @@
 
 ## [Unreleased]
 
-## [Unreleased]
-
 ### تصحيح أرقام التوثيق + إغلاق فجوة اختبارات الويب + ترقية التبعيات المعرَّضة (2026-12-05)
 
 - **تصحيح الأرقام**: README كان يعلن «472» و«478 اختباراً» بأرقام متناقضة (409/415 خادم،
@@ -24,6 +22,11 @@
   `ws@^8.23.1` و`websocket-driver@^0.8.3`، وتحديث `express`/`socket.io`/`helmet`/
   `express-rate-limit`/`jsonwebtoken`/`mqtt`، و`sila`: `vite` → `^7.3.7`.
   واجهة الاستخدام `multer({ dest, limits })` متوافقة مع 2.x كما هي.
+- **إصلاح ثغرتين متبقيتين ضبطتهما بوابة الـaudit نفسها عند تطبيقها**: `vite` في سلسلة
+  `vitest` من 8.3.6 إلى 8.4.5 (critical — تنفيذ أوامر عبر خادم التطوير المعرَّض للشبكة،
+  GHSA-p4f5-76q4-ffq7) و`parse5` (عبر `jsdom`) إلى 8.1.1 (high — إنكار خدمة بزوج مكمل
+  خاطئ، GHSA-wp8c-jm64-5g84). `npm audit fix` فقط دون أي تغيير في `package.json`،
+  والاختبارات تمر كما كانت (705/706 و16/16).
 - **توحيد الإصدار**: `server/package.json` صار `1.2.0` ليطابق الجذر — `/health` يقرأ الإصدار
   من هذا الملف، فكان يعلن `1.1.0` بينما README يعرض `1.0.0`.
 - **تصحيح `engines`**: الخادم كان يعلن `>=20` بينما يستخدم `node:sqlite` (يتطلب Node
@@ -37,6 +40,85 @@
   وآخر 13 محاولة نشر فشلت؛ والثاني 8 تشغيلات (3 ناجحة على وسوم `v0.0.x` فقط). أُعيدت صياغة
   الادعاءين لتطابق السجل بدل أن تعد بغير ما يثبت.
 - **لم يتغيّر**: التشفير (ECDH/HKDF/AES-GCM/TOFU)، نموذج التهديد، بنية MLS، ولا واجهة الدردشة.
+## 2026-12-14 — F7 (تشديد المكالمات: انشغال بـTTL + إجابة مزدوجة + تثبيت بصمة)
+
+- **TTL للاقتران:** وحدة نقية جديدة `server/callpairs.js` — `createCallPairs({ttlMs = 120s})` بـ`set/touch/confirm/clear/sweep/has/get`؛ `server/server.js` يستبدل `new Map()` ويكنس كل 30 ثانية (`unref`). عرض رنّ منتهي أو جهاز معلّق لم يعد يشغل المستخدم إلى الأبد.
+- **F7.1 (نتيجة المراجعة) — الاقتران المؤكَّد مُعفى من TTL:** `confirm()` يُستدعى عند ترحيل `call:answer` ويضع `confirmed:true` على الطرفين؛ `sweep` يتخطى المؤكد. سابقاً كان الزوج الحي يُكنس بعد 120ث من نهاية trickle ICE → بوابة الانشغال تسقط و`call:end` لا يُرحَّل. التحرير الآن فقط بـend/reject/disconnect، والرنين المهجور يبقى ينتهي بـTTL. إعادة الاقتران (`set`) تبدأ رنّاً جديداً بلا وسم تأكيد.
+- **لا إسقاط صامت:** offer من متصل مشغول يردّ عليه `call:busy {self:true}` بدل `return` صامت.
+- **إجابة مزدوجة (تعدد الأجهزة):** أول `call:answer` يفوز ويرسل `call:end {reason:"answered_elsewhere"}` لبقية أجهزة المستجيب نفسه فقط؛ العميل يعرض `callAnsweredElsewhere` بدل "انتهت المكالمة".
+- **تثبيت بصمة DTLS:** `web/calls.js::fingerprintMatches` (تصدير جديد) يقارن بصمة `a=fingerprint` في SDP المطبَّق مع البصمة داخل المظروف؛ `web/app.js` يفحصها قبل `setRemoteDescription` عند المتصل (من الإجابة) والمستجيب (من العرض المخزَّن) ويرفض `dtls fingerprint mismatch`.
+- **مهل الرنين تبلّغ الخادم:** كلا مهلات العميل ترسل `call:end` قبل `teardownCall()` — لا اقتران يتيم عند الخادم.
+- **اختبارات:** `tests/calls-hardening.test.js` جديد (22 — سلوكية callpairs: TTL/كنس/تجديد/عدم دهس إعادة اقتران + بصمة WebCrypto حقيقية + عقود الربط) و`tests/calls.test.js`/`tests/groupcalls.test.js` محدَّثان للعقد الجديد. المجموع **689/689** (48 ملفاً) + `bun test web/` 16/16.
+- **توثيق:** قسم `call:*` في `docs/SOCKET_PROTOCOL.md` يوثّق TTL و`self:true` و`answered_elsewhere` وتثبيت البصمة (حدودها بصراحة: قفل اتساق لا مرساة ثقة ثانية).
+
+## 2026-12-14 — F6 (مكالمات E2EE: إشارات مظروفة + T14)
+
+- **مظروف الإشارة:** `web/calls.js` (RasanCalls) — `callKey` يشتق AES-GCM-256 من `HKDF-SHA256(ECDH(هويتي الطرفين), salt, "rasan-call-v1|conv:<id>")`؛ `sealSignal`/`openSignal` ينتجان `c1:<iv>.<ct>` بـAAD يربط `conv|from|to|kind`؛ `dtlsFingerprint` يستخرج بصمة DTLS من SDP داخل المظروف؛ `callsAllowed` يمنع المكالمات على `.onion`.
+- **الخادم لا يرى الإشارة:** `server/server.js` — `call:offer|answer|ice` تقبل `sealed` فقط (سقوف 32KB/4KB + regex)، `offer` يتطلب `salt`، relay يضيف `fromPub` لفحص TOFU؛ حُذفت مسارات `sdp`/`candidate` النصية.
+- **العميل:** `web/app.js` — `startCall`/accept/ICE تلفّ كل إشارة، `call:offer` يفتح المظروف ثم `RasanIdentity.tofuCheck(from, fromPub)` ويرفض `changed`، وTor يمنع المكالمات قبل أي WebRTC؛ `web/index.html` يحمّل `/calls.js`؛ رسائل ar/en جديدة `callTorBlocked`/`callKeyChanged`.
+- **إصلاح متانة:** `toBytes` يتعامل مع `ArrayBuffer` من realm مختلف (jsdom/Node) بدل `instanceof`.
+- **اختبارات:** `tests/calls-e2ee.test.js` (WebCrypto حقيقي: round-trip، AAD matrix، tamper/wrong-salt/malformed، بصمة، onion، عقود المصدر) + `tests/calls.test.js` محدّث للعقد المظروف. المجموع **666/666** (47 ملفاً) + `bun test web/` 16/16.
+- **توثيق:** T14 MITIGATED في `docs/security/threat-model-rasan.md` (v2.4) + قسم `call:*` في `docs/SOCKET_PROTOCOL.md` + صف README.
+
+## 2026-12-13 — F4 (zero-metadata: توقيت/حجم + T12)
+
+- **إزاحة التوقيت الخارجي:** `server/server.js::shiftOuterTime` — كل `time` مخزَّن/مبثوث = الوقت الحقيقي ±5 أيام عشوائياً؛ لا `realTime` في أي حدث سوكيت أو استجابة REST.
+- **تشفير على الجهاز:** `web/atrest.js` — `myKeypair`/`myKeypair_prev`/`selfStoryKey` تُخزَّن مشفّرة في IndexedDB (PBKDF2-SHA256 600k → AES-GCM-256)، توافق خلفي للقيم القديمة، و`tests/db-encryption.test.js` (5)؛ الحدّ: سر الجهاز في localStorage.
+- **إخفاء النوع:** الخادم يخزّن/يبثّ `type:"text"` دائماً؛ النوع الحقيقي داخل مظروف `r4:` (`ty`) ويُستعاد بعد الفك؛ AAD v4 (`rasan-v4|…|type:sealed|…`) يربط الوسم الثابت ويستبدل v3 حيث `aadVersion=4` (`pn` غير مربوط)؛ `tests/type-hiding.test.js`.
+- **مظروف الوقت الحقيقي:** `web/crypto.js::wrapEnvelope`/`unwrapEnvelope` — `r4:{"v":1,"t":<ms>,"b":"<b64>","p":"<pad>"}`؛ الوقت الحقيقي والنوع داخل الحمولة المشفّرة؛ توافق خلفي كامل (أي نص لا يطابق يُعاد كما هو).
+- **تقوية إعادة الاتصال والطابور:** `web/app.js::sendOrQueue/flushOutbox` — كل رسالة تُرسل من الطابور فقط ولا تُحذف إلا بإقرار الخادم أو رفض يحمل `clientId`؛ سقف 8 محاولات ثم وسم `failed` (⚠ + `sendFailed`) بدل حلقة لا نهائية؛ `wireMessage` لا يرسل الحقول المحلية (`_preview`/`_attempts`) ويفرض `type:"text"`؛ `server/server.js` يُرفق `clientId` (≤64 حرفاً) في كل رفض داخل معالج الرسالة؛ `tests/reconnect-outbox.test.js` (6).
+- **رمز التمويه (الوضع الثالث):** `web/panic.js::evaluateEntry(pin, lock, duress, decoy)` — أولوية ثابتة إضطرار(مسح) ← تمويه ← قفل؛ رمز التمويه يضبط علم `sessionStorage` ويفتح واجهة فارغة بلا أي محادثة وبلا طلب شبكة (`web/app.js::enterDecoyMode`)، **بلا مسح** ولا وصول للبيانات؛ إغلاق التبويب/إعادة التحميل يعيد شاشة القفل؛ واجهة ضبط/إزالة في نافذة الخصوصية؛ `tests/panic-decoy.test.js` (8).
+- **حشو الدلو:** 512/1024/4096/16384 بايت (ثم مضاعفات 16K) ببايتات عشوائية تُهمَل عند الفك — إخفاء الحجم الفعلي إلا فئة خشنة.
+- **عمود `real_time`:** migration idempotent + backfill `real_time = time` + فهرس `idx_msg_conv_page(conversation_id, time DESC, msg_num DESC, id DESC)`؛ يستخدمه **فقط** مسح المتلاشية `COALESCE(real_time, time)` كي لا تموت الرسائل مبكراً/متأخراً بسبب الإزاحة.
+- **ترقيم صفحات keyset مركّب:** `ORDER BY time DESC, COALESCE(msg_num,-1) DESC, id DESC` ومؤشر `before_ts/before_num/before_id` (fallback `before=<id>` باقٍ).
+- **عرض وترتيب:** `web/seq.js::displayTime`/`compareForDisplay`/`sortForDisplay` (realTime → counter → msgNum → id)، والعميل يفك المظروف ويخزّن `m.realTime`.
+- **T12 MITIGATED** (threat model v2.3): النوع وتشفير DB على الجهاز ما زالا مكشوفين/غير منفّذين — معلن بصراحة.
+- **الاختبارات:** `tests/zero-metadata.test.js` جديد (21) + تحديث عقود `message-aad`/`message-seq`/`interactions`/`p6-contracts`/`ratchet-x3dh`؛ المجموع **593/593 (40 ملفاً)** و`bun test web/` **16/16**.
+
+
+## 2026-12-12 — F2 (X3DH + Double Ratchet, T3 closed)
+
+- **X3DH:** `web/crypto.js` + `web/prekeys.js` (IK DH+signing, signed SPK, OPK pool, `x3dhInitiator`/`x3dhResponder`, SPK signature verify, TOFU IK mismatch reject, OPK exhaustion fallback).
+- **Double Ratchet:** `web/ratchet.js` (`initFromX3DHInitiator/Responder`, `ratchetEncrypt/Decrypt`, DH+sym ratchet, skipped-key store, `MAX_SKIP=1000`, FS + post-compromise recovery).
+- **Wire/AAD:** `aadVersion=3` (`rasan-v3|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>|ratchet:<ratchetPub>|n:<msgNum>`); messages carry `ratchetPub/msgNum/pn/x3dhHdr`; v3/v2/v1 decrypt fallback. `web/app.js` integrates ratchet session init/accept/encrypt/decrypt.
+- **Server/prekeys:** `/api/prekeys/bundle`, `/api/prekeys/opk/count` (public keys only), ratchet fields validated/stored in `messages`; new tables `prekey_bundles`, `prekey_one_time`, `conversation_ratchet` (M2 migration).
+- **T3 forward secrecy:** CLOSED for ratchet path (evidence: `tests/ratchet-x3dh.test.js`, `tests/x3dh.test.js`, `tests/prekeys.test.js`, `tests/message-aad-v3.test.js`). Legacy v1/v2 messages remain legacy.
+- **Tests/docs:** F2 tests + contract updates; `docs/MIGRATION.md` M2, threat model v2.2, SOCKET_PROTOCOL updated.
+
+
+### رقم تسلسل لكل جهاز — إغلاق T11 (إعادة الترتيب/الحذف الخفي) — 2026-12-12
+
+- **المشكلة الحقيقية:** `nonce` منع إعادة البث المكرر (T2) فقط. لا شيء منع خادماً من
+  **إعادة ترتيب** الرسائل أو **حجبها بصمت**. الوثيقة كانت تسمّي هذا الخطر «T3» في
+  `docs/SOCKET_PROTOCOL.md` — وهو خطأ: T3 = forward secrecy. صُحّح الآن: بند مستقل
+  **T11** في `docs/security/threat-model-rasan.md`، و**T3 (FS) بقي OPEN** بلا ادعاء زائف.
+- **الآلية (الخيار العميل-يقترح):** معرّف جهاز ثابت `d<32 hex>` في IndexedDB
+  (`ensureDeviceId`)، وعدّاد إرسال لكل (محادثة، جهاز) يُحجز داخل `sealMessage` قبل أي
+  `await` (لا تكرار تحت الإرسال المتزامن). AAD v2:
+  `rasan-v2|conv:<id>|from:<uid>|device:<dev>|type:<t>|nonce:<n>|counter:<c>`؛
+  و`aad_version` على الصف مع **رجوع v1 كامل** للصفوف القديمة (لا إعادة تشفير).
+- **الخادم:** تحقق صارم (نطاق 1..4294967295، تسلسل متصل لكل جهاز) → رفض
+  `message:rejected{reason:"bad_counter", expected}` بلا كتابة. فتحة محجوزة لجهاز آخر
+  تُرد بإقرار `duplicate` للصف الأصلي (سلوك إعادة المحاولة نفسه)، لا بصف مكرر.
+- **العميل:** توصيف الوارد `new/dup/gap/invalid` في `web/seq.js` (وحدة نقية) — فجوة ⇒
+  تنبيه + إعادة مزامنة محادثة واحدة بحرس صريح: **3 محاولات كحد أقصى** لكل محادثة في
+  نافذة دقيقة ثم رسالة واضحة وتوقّف (لا حلقة جلب)، والعدّاد يُصفَّر عند عودة التدفّق
+  الطبيعي؛ تكرار ⇒ إهمال؛ إعادة المحاولة بعد `bad_counter` تمرّ عبر الحرس نفسه (force)
+  مع تصفير العدّاد وإسقاط العنصر من الطابور.
+- **الترحيل:** `backfillMessageSequences()` — `sender_device='legacy'`، `counter` متسلسل
+  بـ`(time,id)` لكل محادثة، `aad_version=1`، ثم `idx_msg_seq` الفريد الجزئي **بعد**
+  الـbackfill (idempotent، ويبدأ من `MAX(counter)` عند تشغيل جزئي). موثّق في
+  `docs/MIGRATION.md` مع أوامر تحقق وتراجع.
+- **الحدود المعلنة:** أول رسالة من جهاز جديد تُعدّ **أساساً** مع إعلان المفقود بلا إنذار
+  (لا تمييز بين تاريخ مبتور وحجب سابق لأول اتصال)؛ الفحص عميل-جانب؛ سقف ذاكرة 2000 مدخل
+  لكل جلسة. الحذف الظاهر (`message:deleted`) مسار شرعي منفصل عن الحجب الصامت.
+- **الاختبارات:** **457 → 500** (`vitest run` = 31 ملفاً أخضر). جديد:
+  `tests/message-seq.test.js` (43: وحدة seq، AAD v2 وتلاعب العدّاد، التخزين والفهرس
+  والـbackfill وبدءًا جزئياً، عقد مصدري على index/app/server/db، **وتحقق تشغيلي** يستخرج
+  `noteSeqOnReceive`/`resyncActiveConversation` الحقيقيتين وينفّذهما: أساس صامت، فك
+  رسالة قديمة بـAAD v1، وسقف الـ3 محاولات). محدّث:
+  `tests/message-aad.test.js` (يحرس AAD v2 في `sealMessage` و`...sealed` في كل مسار
+  إرسال)، `tests/polls.test.js`, `tests/interactions.test.js` (الأعمدة/الحمولة الجديدة).
 
 ### قائمة الفحص الميداني — 25 بنداً على أجهزة حقيقية (2026-11-01) — أسبوع 3 من خارطة المنتَجة (`docs/FIELD_CHECKLIST.md`)
 
@@ -47,7 +129,7 @@
   الآلي، وقسم تقرير النتائج في `CHANGELOG.md` إلزامي.
 - **الصدق أولاً**: النتائج الميدانية (✅/❌ لكل بند على أجهزة فعلية) **تُسجَّل عند التنفيذ** في
   قسم «تقرير النتائج» أدناه — لا يُعلن أي نسبة نجاح قبل ذلك. القائمة تغطي: التثبيت (AAB/PWA)،
-  الهوية والجلسة، الدردشة، MLS ميدانياً (6 بنود تغطي سيناريوهات `docs/MLS_FIELD_TEST.md` على
+  الهوية والجلسة، الدردشة، MLS ميدانياً (6 بنود تغطي سيناريوهات `docs/GROUP_KEYS_FIELD_TEST.md` على
   أجهزة حقيقية)، المكالمات الثنائية/الجماعية/walkie، الطوارئ والهلع، الإشعارات وLoRa، التجربة
   العامة للزائر، الاستطلاعات، الإشراف، وفحص «لا PII في السجلات».
 - **الاختبارات**: **409 → 415** خادم (26 → 27 ملفاً) — `vitest run` كامل أخضر.
@@ -101,11 +183,15 @@
 
 ## [1.1.0] — 2026-11-01
 
-### P7 — بنية MLS للمجموعات (2026-11-01) — أسبوع 3 من خارطة المنتَجة (`server/mls.js` + `web/mls.js` + `docs/MLS_FIELD_TEST.md`)
+### F3 — MLS rename (honest disclosure, 2026-12-12)
+- Rename (لا تغيير سلوك/DB/API): `server/group_keys.js` → `server/group_keys.js`, `web/group_keys.js` → `web/group_keys.js`, `tests/group_keys.test.js` → `tests/group_keys.test.js`; global `RasanMls` → `RasanGroupKeys`. DB (`mls_epochs/mls_wraps/mls_enabled`), routes `/api/.../mls/*`, socket events (`mls:commit/mls:enabled`) بقيت كما هي (تجنب كسر).
+- توثيق صادق: "MLS-inspired group keys, NOT RFC 9420 wire-compatible, NOT interoperable with Element/Matrix MLS".
+
+### P7 — بنية مفاتيح مجموعة مستوحاة من MLS (2026-11-01) — أسبوع 3 من خارطة المنتَجة (`server/group_keys.js` + `web/group_keys.js` + `docs/GROUP_KEYS_FIELD_TEST.md`)
 
 > روح RFC 9420: إبوكات + أغلفة إفيمرالية لكل عضو + أي-عضو يصدر commit + commitment يكشف العبث —
 > **379/379 اختباراً في 24 ملفاً (+23)**، صفر كسر للمسارات القائمة (التفعيل اختياري لكل محادثة)،
-> والحدود الموثقة بصدق في `docs/MLS_FIELD_TEST.md` (صيغة السلك الرسمية مؤجلة بوعي).
+> والحدود الموثقة بصدق في `docs/GROUP_KEYS_FIELD_TEST.md` (صيغة السلك الرسمية مؤجلة بوعي).
 
 ### Added
 - **سرقة مفتاح اليوم لا تفسد مفاتيح الغد (نمط MLS/TreeKEM)**: كان نمط `group_keys` يغلّف مفتاح
@@ -130,12 +216,12 @@
   ويحفظ عدّاد الإصدارات (التدوير القديم يكمل من بعد الإبوك الأخير)
 - **ORIGIN بيئي لمقابس Socket.IO** (مراجعة المنافسين §6): `process.env.ORIGIN` يقيّد مصدر
   المقابس عند الحاجة — الافتراضي `*` كما كان بلا كسر لعميل نفس الأصل
-- اختبارات جديدة: `tests/mls.test.js` (22 — التشفير الصرف على WebCrypto حقيقي: الغلاف الإفيمرالي
+- اختبارات جديدة: `tests/group_keys.test.js` (22 — التشفير الصرف على WebCrypto حقيقي: الغلاف الإفيمرالي
   يفك بسرّ المستقبل حصراً وcommitment يكشف العبث والاشتقاق مستقر والأرشفة بسقفها؛ عقود الخادم
   على راوتر حقيقي: التفعيل/السلّم والرفوض الصارمة و409 ورفع current_key_version وصمّام الإيقاف؛
   **محاكاة ميدانية بـ6 أعضاء**: إبوكات بمنشئين مختلفين، سباق commit يتتبنّى الفائز، انضمام متأخر
   يشفي نفسه، مطرود يفقد فك المستقبل، فك تاريخ الإبوك 1 بعد 6 إبوكات ثم مسح شامل؛ + عقود أسلاك
-  التركيب وi18n بالعربية والإنجليزية) — التفاصيل الكاملة ومصفوفة السيناريوهات في `docs/MLS_FIELD_TEST.md`
+  التركيب وi18n بالعربية والإنجليزية) — التفاصيل الكاملة ومصفوفة السيناريوهات في `docs/GROUP_KEYS_FIELD_TEST.md`
 
 ### P7 — صفحة التجربة العامة (2026-10-31) — أسبوع 2 من خارطة المنتَجة (`e2e/` + `web/demo.html`)
 
