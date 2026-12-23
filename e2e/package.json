@@ -6,6 +6,6 @@
     "test": "playwright test -c playwright.config.js"
   },
   "devDependencies": {
-    "@playwright/test": "^1.49.0"
+    "@playwright/test": "^1.66.1"
   }
 }
