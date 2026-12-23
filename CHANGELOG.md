@@ -22,11 +22,6 @@
   `ws@^8.23.1` و`websocket-driver@^0.8.3`، وتحديث `express`/`socket.io`/`helmet`/
   `express-rate-limit`/`jsonwebtoken`/`mqtt`، و`sila`: `vite` → `^7.3.7`.
   واجهة الاستخدام `multer({ dest, limits })` متوافقة مع 2.x كما هي.
-- **إصلاح ثغرتين متبقيتين ضبطتهما بوابة الـaudit نفسها عند تطبيقها**: `vite` في سلسلة
-  `vitest` من 8.3.6 إلى 8.4.5 (critical — تنفيذ أوامر عبر خادم التطوير المعرَّض للشبكة،
-  GHSA-p4f5-76q4-ffq7) و`parse5` (عبر `jsdom`) إلى 8.1.1 (high — إنكار خدمة بزوج مكمل
-  خاطئ، GHSA-wp8c-jm64-5g84). `npm audit fix` فقط دون أي تغيير في `package.json`،
-  والاختبارات تمر كما كانت (705/706 و16/16).
 - **توحيد الإصدار**: `server/package.json` صار `1.2.0` ليطابق الجذر — `/health` يقرأ الإصدار
   من هذا الملف، فكان يعلن `1.1.0` بينما README يعرض `1.0.0`.
 - **تصحيح `engines`**: الخادم كان يعلن `>=20` بينما يستخدم `node:sqlite` (يتطلب Node
