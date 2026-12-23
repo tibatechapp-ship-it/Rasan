@@ -13,7 +13,7 @@
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "express": "^4.22.3",
-    "firebase-admin": "^13.10.0",
+    "firebase-admin": "^14.7.0",
     "jsonwebtoken": "^9.0.3",
     "socket.io": "^4.8.4",
     "multer": "^2.5.0",
