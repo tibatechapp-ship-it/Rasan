@@ -6,7 +6,7 @@
 //    RATE_MAX بيئي.
 // 2. العميل: زر التصدير في الرأس + نافذتا export/devices + سكربت export.js
 //    + مستمعات الأزرار + كشف التاريخ عبر ترقيم P6 + logout-all مربوط أخيراً.
-// 3. الوحدة: export.js Web Crypto فقط (بلا fetch ولا شبكة) + PBKDF2 200k +
+// 3. الوحدة: export.js Web Crypto فقط (بلا fetch ولا شبكة) + PBKDF2 600k +
 //    AES-GCM + AAD مسند.
 // 4. i18n عربي/إنجليزي متكاملان لكل مفاتيح الأسبوع 4.
 // 5. package.json: test:web ضمن verify (فجوة CI — session.test.mjs كانت
@@ -128,8 +128,9 @@ describe('عقد الوحدة — export.js Web Crypto فقط', () => {
     expect(exportSrc).not.toMatch(/fetch\(|XMLHttpRequest|WebSocket|io\(/);
   });
 
-  it('الأقرار التشفيري مسند: PBKDF2-SHA256 200k + AES-256-GCM + AAD + tag 128', () => {
-    expect(exportSrc).toMatch(/DEFAULT_ITERATIONS = 200000/);
+  it('الأقرار التشفيري مسند: PBKDF2-SHA256 600k (قراءة 200k للتوافق) + AES-256-GCM + AAD + tag 128', () => {
+    expect(exportSrc).toMatch(/DEFAULT_ITERATIONS = 600000/);
+    expect(exportSrc).toMatch(/MIN_ITERATIONS = 200000/);
     expect(exportSrc).toMatch(/"PBKDF2"/);
     expect(exportSrc).toMatch(/hash: "SHA-256"/);
     expect(exportSrc).toMatch(/"AES-GCM"/);
@@ -141,7 +142,7 @@ describe('عقد الوحدة — export.js Web Crypto فقط', () => {
   it('الحاوية مسندة إصداراً: format راسن + v:1 + رفض iterations أقل من الثابت', () => {
     expect(exportSrc).toMatch(/format: "rasan-export"/);
     expect(exportSrc).toMatch(/v: 1/);
-    expect(exportSrc).toMatch(/iterations < DEFAULT_ITERATIONS/);
+    expect(exportSrc).toMatch(/iterations < MIN_ITERATIONS/);
   });
 
   it('8 محارف أدنى لعبارة المرور — لا مفتاح من كلمة قصيرة', () => {

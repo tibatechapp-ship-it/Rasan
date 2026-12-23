@@ -26,7 +26,12 @@ window.RasanExport = (() => {
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
   const AAD = "rasan-export:v1";
-  const DEFAULT_ITERATIONS = 200000; // نفس ثابت panic.js — لا لغزين في تطبيق واحد
+  // دورات PBKDF2 للتصدير الجديد: 600k (توصية OWASP لـ PBKDF2-HMAC-SHA256، ويطابق
+  // crypto.js وpanic.js — لا لغز واحد في تطبيق واحد).
+  const DEFAULT_ITERATIONS = 600000;
+  // أرضية القراءة: تصديرات سابقة بـ200k تبقى قابلة للفك (الحاوية تحمل عدد دوراتها)،
+  // فالفصل بين «الافتراضي» و«الحد الأدنى المقبول» مقصود — أعلى floor كان يرفضها.
+  const MIN_ITERATIONS = 200000;
 
   function assertPass(pass) {
     if (typeof pass !== "string" || pass.length < 8) {
@@ -98,7 +103,7 @@ window.RasanExport = (() => {
       throw new Error("bad_container");
     }
     if (container.kdf?.name !== "PBKDF2-SHA256" || !Number.isInteger(container.kdf?.iterations)
-      || container.kdf.iterations < DEFAULT_ITERATIONS || container.cipher?.name !== "AES-256-GCM"
+      || container.kdf.iterations < MIN_ITERATIONS || container.cipher?.name !== "AES-256-GCM"
       || container.cipher?.aad !== AAD) {
       throw new Error("bad_container");
     }
@@ -139,7 +144,7 @@ window.RasanExport = (() => {
   }
 
   return {
-    AAD, DEFAULT_ITERATIONS,
+    AAD, DEFAULT_ITERATIONS, MIN_ITERATIONS,
     buildArchive, encryptArchive, decryptArchive,
     exportFileName, containerToText, downloadContainer,
   };
