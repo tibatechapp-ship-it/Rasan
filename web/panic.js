@@ -11,9 +11,11 @@
 
 const LOCK_KEY = "rasan_lock_pin";
 const DURESS_KEY = "rasan_duress_pin";
+const DECOY_KEY = "rasan_decoy_pin"; // F4: رمز التمويه — يفتح واجهة فارغة بلا مسح
+export const DECOY_SESSION_FLAG = "rasan_decoy";
 const PBKDF2_ITERATIONS = 600000; // توصية OWASP لـ PBKDF2-HMAC-SHA256 (>=600k)، ويطابق
 // crypto.js (رمز الاسترجاع). السجلات القديمة تحتفظ بعدد دوراتها فيُتحقَّق منها
-// بنفس القيمة — رفع الثابت لا يكسر أي رمز قائم.
+// بنفس القيمة (verifyPin يقرأ record.iterations) — رفع الثابت لا يكسر أي رمز قائم.
 
 const enc = new TextEncoder();
 
@@ -61,9 +63,11 @@ export async function verifyPin(pin, record) {
   } catch { return false; }
 }
 
-/** قرار الإدخال على شاشة القفل: الإضطرار يفوز دائماً على القفل عند التطابق. */
-export async function evaluateEntry(pin, lockRecord, duressRecord) {
+/** قرار الإدخال على شاشة القفل: الإضطرار ← التمويه ← القفل، بلا استثناء.
+ *  التمويه (F4) يفتح نسخة فارغة من الواجهة بلا أي مسح ولا وصول للبيانات. */
+export async function evaluateEntry(pin, lockRecord, duressRecord, decoyRecord) {
   if (duressRecord && (await verifyPin(pin, duressRecord))) return "wipe";
+  if (decoyRecord && (await verifyPin(pin, decoyRecord))) return "decoy";
   if (lockRecord && (await verifyPin(pin, lockRecord))) return "unlock";
   return "deny";
 }
@@ -147,6 +151,7 @@ export async function initPanicUI({ api } = {}) {
   const $ = (id) => document.getElementById(id);
   const lockRec = () => readRecord(localStorage, LOCK_KEY);
   const duressRec = () => readRecord(localStorage, DURESS_KEY);
+  const decoyRec = () => readRecord(localStorage, DECOY_KEY);
 
   // --- شاشة القفل ---
   let attempts = 0;
@@ -163,10 +168,20 @@ export async function initPanicUI({ api } = {}) {
     const now = Date.now();
     if (now < cooldownUntil) return;
     const pin = $("lock-pin").value;
-    const verdict = await evaluateEntry(pin, lockRec(), duressRec());
+    const verdict = await evaluateEntry(pin, lockRec(), duressRec(), decoyRec());
     if (verdict === "unlock") {
+      sessionStorage.removeItem(DECOY_SESSION_FLAG);
       $("lock-overlay").classList.add("hidden");
       attempts = 0;
+      return;
+    }
+    if (verdict === "decoy") {
+      // F4: وضع التمويه — الحالة المحفوظة تُخفى على مستوى الجلسة فقط،
+      // لا يُمسح منها شيء، وأي إعادة تحميل تعيد شاشة القفل.
+      sessionStorage.setItem(DECOY_SESSION_FLAG, "1");
+      $("lock-overlay").classList.add("hidden");
+      attempts = 0;
+      document.dispatchEvent(new CustomEvent("rasan:decoy"));
       return;
     }
     if (verdict === "wipe") {
@@ -197,13 +212,14 @@ export async function initPanicUI({ api } = {}) {
   function refreshPanicState() {
     $("panic-lock-state").textContent = lockRec() ? "القفل مفعّل" : "القفل غير مفعّل";
     $("panic-duress-state").textContent = duressRec() ? "رمز الإضطرار مضبوط" : "غير مضبوط";
+    if ($("panic-decoy-state")) $("panic-decoy-state").textContent = decoyRec() ? "رمز التمويه مضبوط" : "غير مضبوط";
   }
 
-  async function setPinPair(keyLabel, inputId, otherKey) {
+  async function setPinPair(keyLabel, inputId, otherKeys) {
     const a = $(inputId).value.trim();
     const b = $(inputId + "2").value.trim();
     if (!isValidPin(a) || a !== b) { $(inputId + "-err").textContent = "أدخل نفس الرمز (4-8 أرقام) في الحقلين"; return; }
-    if (otherKey) {
+    for (const otherKey of [otherKeys].flat().filter(Boolean)) {
       const other = readRecord(localStorage, otherKey);
       if (other && await verifyPin(a, other)) { $(inputId + "-err").textContent = "يجب أن يختلف عن الرمز الآخر"; return; }
     }
@@ -212,9 +228,11 @@ export async function initPanicUI({ api } = {}) {
     refreshPanicState();
   }
 
-  $("lock-set").addEventListener("click", () => setPinPair(LOCK_KEY, "lock-new", DURESS_KEY));
+  $("lock-set").addEventListener("click", () => setPinPair(LOCK_KEY, "lock-new", [DURESS_KEY, DECOY_KEY]));
   $("lock-clear").addEventListener("click", () => { clearRecord(localStorage, LOCK_KEY); refreshPanicState(); });
-  $("duress-set").addEventListener("click", () => setPinPair(DURESS_KEY, "duress-new", LOCK_KEY));
+  $("duress-set").addEventListener("click", () => setPinPair(DURESS_KEY, "duress-new", [LOCK_KEY, DECOY_KEY]));
+  if ($("decoy-set")) $("decoy-set").addEventListener("click", () => setPinPair(DECOY_KEY, "decoy-new", [LOCK_KEY, DURESS_KEY]));
+  if ($("decoy-clear")) $("decoy-clear").addEventListener("click", () => { clearRecord(localStorage, DECOY_KEY); refreshPanicState(); });
   $("duress-clear").addEventListener("click", () => { clearRecord(localStorage, DURESS_KEY); refreshPanicState(); });
 
   // قفل الآن — يعرض شاشة القفل فوراً
@@ -252,6 +270,10 @@ export async function initPanicUI({ api } = {}) {
       $("remote-wipe-err").textContent = "تعذر الاتصال بالخادم";
     }
   });
+
+  // F4: إذا انتهت الجلسة (إغلاق التبويب) يُرفع علم التمويه — الإقلاع التالي
+  // يعيد شاشة القفل بدل واجهة فارغة دائمة.
+  window.addEventListener("beforeunload", () => sessionStorage.removeItem(DECOY_SESSION_FLAG));
 
   // شاشة القفل تظهر عند الإقلاع إن كان القفل مضبوطاً وهناك جلسة
   showLock();
