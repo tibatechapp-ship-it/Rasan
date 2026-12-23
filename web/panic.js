@@ -6,14 +6,16 @@
 //    ويعرض شاشة دخول فارغة (الديكور) — لا أحد يميّز أنه حدث شيء.
 // 3. مسح محلي فوري + مسح الحساب عن بُعد (server/panic.js — بكلمة المرور).
 //
-// الأرقام تُخزَّن مُشتقة PBKDF2-SHA256 (200k) بملح عشوائي — النص الأصلي
+// الأرقام تُخزَّن مُشتقة PBKDF2-SHA256 (600k) بملح عشوائي — النص الأصلي
 // لا يُخزَّن أبداً. كل منطق التحقق هنا نقي ويعمل في Node للاختبارات.
 
 const LOCK_KEY = "rasan_lock_pin";
 const DURESS_KEY = "rasan_duress_pin";
 const DECOY_KEY = "rasan_decoy_pin"; // F4: رمز التمويه — يفتح واجهة فارغة بلا مسح
 export const DECOY_SESSION_FLAG = "rasan_decoy";
-const PBKDF2_ITERATIONS = 200000;
+const PBKDF2_ITERATIONS = 600000; // توصية OWASP لـ PBKDF2-HMAC-SHA256 (>=600k)، ويطابق
+// crypto.js (رمز الاسترجاع). السجلات القديمة تحتفظ بعدد دوراتها فيُتحقَّق منها
+// بنفس القيمة (verifyPin يقرأ record.iterations) — رفع الثابت لا يكسر أي رمز قائم.
 
 const enc = new TextEncoder();
 

@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml"><img src="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=node.js&logoColor=white" alt="Node ≥20">
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node ≥22">
   <img src="https://img.shields.io/badge/%D8%A7%D9%84%D9%84%D8%BA%D8%A7%D8%AA-12-blue" alt="12 languages">
   <img src="https://img.shields.io/badge/%D8%AD%D8%AC%D9%85%20%D8%A7%D9%84%D9%88%D8%A7%D8%AC%D9%87%D8%A9-~7KB%20gzipped-orange" alt="7KB gzipped">
 </p>
@@ -29,12 +29,12 @@
 - **لمن**: مجتمعات عربية تحتاج الخصوصية كاملة (صحفيون، جماعات حساسة، عائلات، فِرق ميدانية) — ومن يستضيف بنفسه ويرفض ربط دردشته برقم هاتفه وسحابة مزوّد.
 - **وعدٌ مميز** عن البدائل: WhatsApp ثقيل ومرتبط بالرقم، Signal متطلب متجر، Telegram ليس E2EE افتراضياً — رسن يجمع: خفّة + بلا رقم + تشفير افتراضي + إشراف مجتمعي + أوضاع طوارئ (مسح ذعر، PTT، LoRa).
 
-## ✅ يعمل اليوم — بالدليل (2026-10-31)
+## ✅ يعمل اليوم — بالدليل (2026-12-05)
 
 | القدرة | الدليل القابل للتحقق |
 |---|---|
 | **724 اختباراً زمنياً أخضر (خادم+ويب)** | الخادم `vitest run` = **700/700** (48 ملفاً) + `server/test/` (node:test) = **8/8** + وحدات الويب `npm run test:web` = **16/16** + الجوال `flutter test` + E2E Playwright في CI |
-| CI نشر حقيقي | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200 |
+| CI نشر حقيقي (غير مُفعَّل) | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200. **الحالة الفعلية**: المسار معطّل يدوياً (`disabled_manually`) وآخر 13 محاولة نشر فشلت — لا نسخة حيّة حتى تُضاف أسرار `RENDER_DEPLOY_HOOK` وتُعتمد خدمة Render |
 | أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (AAD v3 يربط conversationId + senderId + device + counter + ratchet/nonce) + **X3DH وDouble Ratchet (T3)** + عدّاد مفاتيح لكل رسالة — موثق في [SECURITY.md](SECURITY.md) و[threat model](docs/security/threat-model-rasan.md). **بصراحة:** الرسائل القديمة v1/v2 تبقى بلا forward secrecy؛ `server/group_keys.js` بنية مستوحاة من MLS لا RFC 9420 |
 | بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD، و`senderDevice`/`counter` (AAD v2) + `message:rejected{bad_counter}` |
 | رقم تسلسل يكشف الحجب والإعادة | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t11--per-conversation-sequence-reorder--hidden-deletion-mitigated--f1) — **T11 MITIGATED**: عدّاد لكل (محادثة، مرسل، جهاز) داخل AAD v2 + `idx_msg_seq` فريد + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37 اختباراً) |
@@ -84,7 +84,7 @@
 
 ```
 Rasan/
-├── server/     Express + Socket.IO + better-sqlite3 + bcrypt + JWT
+├── server/     Express + Socket.IO + node:sqlite (DatabaseSync المدمج) + bcrypt + JWT
 ├── web/        Vanilla JS + Web Crypto + i18n + PWA (no build step)
 ├── mobile/     Flutter: بوابة مصادقة + إشعارات FCM + ثيم — 47 اختباراً خضراً
 ├── sila/       وحدة الاتصال الميداني (CRDT لوحة مشتركة + LoRa) — وُلدت من دمج wifi-chat
@@ -146,13 +146,13 @@ gh variable set RASAN_SITE_URL -R tibatechapp-ship-it/Rasan --body https://<serv
 فحص سريع للإنتاج:
 
 ```bash
-curl -fsS https://<service>.onrender.com/health   # {"ok":true,"uptime":…,"version":"1.0.0","commit":"abc1234"}
+curl -fsS https://<service>.onrender.com/health   # {"ok":true,"uptime":…,"version":"1.2.0","commit":"abc1234"}
 ```
 
 ## 🗺️ الطريق نحو المتاجر
 
 الواجهة PWA اليوم، والجوال Flutter حقيقي. المتبقي معلن في [خارطة المنتَجة](https://github.com/tibatechapp-ship-it/vixona-github-profile/blob/main/docs/productization-plan.md):
-1. ✅ **AAB موقّع** يُبنى تلقائياً في CI على كل tag (أسبوع 1 — منجز ومُتحقق منه على `v0.0.5-aab-test`)
+1. ⚠️ **AAB**: المسار `aab.yml` موجود و8 تشغيلات مسجَّلة (3 ناجحة على وسوم `v0.0.x`، ثم فشل `v1.1.0`/`v1.2.0` بسبب AGP/Gradle)، **فلا حزمة موقّعة منذ `v0.0.5-aab-test`** — الإصلاح ضمن [PR #33](https://github.com/tibatechapp-ship-it/Rasan/pull/33) (`fix(multiplatform-builds)`) غير المدمج بعد
 2. ✅ **صفحة demo عامة** بجلسة زائر فورية ومسح تلقائي + E2E Playwright للرحلة الكاملة (أسبوع 2 — جربها على `/demo`)
 3. ✅ **مفاتيح مجموعة مستوحاة من MLS (MLS-inspired)**: إبوكات + أغلفة إفيمرالية لكل عضو + أي-عضو يصدر commit + commitment يكشف العبث — نسخة موازية اختيارية `mls_enabled` فوق بنية `group_keys`، مع **اختبار ميداني موثق** (`docs/GROUP_KEYS_FIELD_TEST.md` — 22 اختبار محاكاة/عقود). Group keys use MLS-inspired epoch/wrap model. **Not RFC 9420 wire-compatible.**
 
