@@ -11,7 +11,7 @@
 - **المشكلة**: تطبيقات المراسلة السائدة تفرض رقم هاتف (كشف هوية)، أو سحابة مغلقة، أو عملاء ثقيلة — وفي الشبكات الضعيفة تنكسر التجربة كلها.
 - **الحل**: دردشة **E2EE حقيقي** (ECDH P-256 + AES-GCM + TOFU) بواجهة ويب خفيفة (~7KB gzipped) **بلا رقم هاتف**، مع تطبيق جوال Flutter للإشعارات الآمنة، وتجربة صلة (sila) معزولة للشبكات المحلية.
 - **لمن**: الأفراد والمجتمعات الذين يريدون مراسلة خاصة بلا هوية هاتفية — والمطورون الذين يريدون مرجعاً عربياً كاملاً لبناء E2EE من الصفر.
-- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7: مكالمات، تفاعلات، ردود، حظر، بحث محلي، استطلاعات، إشراف كامل، خصوصية P6، صفحة تجربة P7، بنية MLS أسبوع 3، جلسات مرئية + تصدير مشفّر أسبوع 4) — **532 اختباراً** في CI (415 خادم + 16 وحدة ويب + 47 جوال + 54 صلة). الفجوة الحالية نحو منتج منشور: صيغة السلك الرسمية RFC 9420، وحزمة المتجر الموقّعة، والنشر الحيّ.
+- **الحالة بصراحة**: الميزات الجوهرية مكتملة وموثقة في CHANGELOG (P1–P7: مكالمات، تفاعلات، ردود، حظر، بحث محلي، استطلاعات، إشراف كامل، خصوصية P6، صفحة تجربة P7، بنية مفاتيح مجموعة مستوحاة من MLS (أسبوع 3)، جلسات مرئية + تصدير مشفّر أسبوع 4) — **771 اختباراً** (700 vitest عبر `tests/` — 48 ملفاً + 8 node:test في `server/test/` + 16 وحدة ويب + 47 جوال). الفجوة الحالية نحو منتج منشور: صيغة سلك RFC 9420 الكاملة ونشر المتاجر.
 
 <p align="center">
   <a href="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml"><img src="https://github.com/tibatechapp-ship-it/Rasan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -33,16 +33,25 @@
 
 | القدرة | الدليل القابل للتحقق |
 |---|---|
-| **532 اختباراً أخضر في CI** | الخادم `vitest run` = **415/415** (27 ملفاً) + وحدات الويب `node --test web/` = **16/16** (بوابة CI مستقلة منذ 2026-12-05) + الجوال `flutter test` = **47/47** + صلة `sila` = **54/54** (49 Node + 5 Flutter) + E2E Playwright = **3/3** رحلة زائر كاملة |
+| **724 اختباراً زمنياً أخضر (خادم+ويب)** | الخادم `vitest run` = **700/700** (48 ملفاً) + `server/test/` (node:test) = **8/8** + وحدات الويب `npm run test:web` = **16/16** + الجوال `flutter test` + E2E Playwright في CI |
 | CI نشر حقيقي (غير مُفعَّل) | `ci` أخضر → `deploy-render.yml` ينشر ويُثبت الإصدار عبر `/health` بمطابقة SHA — لا يكتفي بـ200. **الحالة الفعلية**: المسار معطّل يدوياً (`disabled_manually`) وآخر 13 محاولة نشر فشلت — لا نسخة حيّة حتى تُضاف أسرار `RENDER_DEPLOY_HOOK` وتُعتمد خدمة Render |
-| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + forward secrecy + AAD anti-replay — موثق في [SECURITY.md](SECURITY.md) بنموذج تهديد كامل |
+| أمان مُصمّم | ECDH P-256 + AES-GCM + TOFU + **AAD فعلي لكل رسالة** (AAD v3 يربط conversationId + senderId + device + counter + ratchet/nonce) + **X3DH وDouble Ratchet (T3)** + عدّاد مفاتيح لكل رسالة — موثق في [SECURITY.md](SECURITY.md) و[threat model](docs/security/threat-model-rasan.md). **بصراحة:** الرسائل القديمة v1/v2 تبقى بلا forward secrecy؛ `server/group_keys.js` بنية مستوحاة من MLS لا RFC 9420 |
+| بروتوكول السوكيت | [docs/SOCKET_PROTOCOL.md](docs/SOCKET_PROTOCOL.md) — `message` / `message:ack` (بما فيها `duplicate: true`) و`nonce` جزء من AAD، و`senderDevice`/`counter` (AAD v2) + `message:rejected{bad_counter}` |
+| رقم تسلسل يكشف الحجب والإعادة | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t11--per-conversation-sequence-reorder--hidden-deletion-mitigated--f1) — **T11 MITIGATED**: عدّاد لكل (محادثة، مرسل، جهاز) داخل AAD v2 + `idx_msg_seq` فريد + كاشف فجوات في `web/seq.js`؛ `tests/message-seq.test.js` (37 اختباراً) |
+| إخفاء التوقيت والحجم | [docs/security/threat-model-rasan.md](docs/security/threat-model-rasan.md#t12--timestamp--size-metadata-mitigated--f4) — **T12 MITIGATED**: `time` مُزاح ±5 أيام، الوقت الحقيقي داخل مظروف مشفّر `r4:` + حشو دلو 512/1K/4K/16K، ومسح المتلاشية بـ`real_time`؛ `tests/zero-metadata.test.js` (21) |
+| ترحيل القاعدة | [docs/MIGRATION.md](docs/MIGRATION.md) — تغييرات المخطط التلقائية (بدءاً من M1: أعمدة seq + backfill + فهرس)، والتحقق بعد النشر والتراجع |
 | قائمة فحص ميداني | [docs/FIELD_CHECKLIST.md](docs/FIELD_CHECKLIST.md) — **25 بنداً على أجهزة حقيقية** (8 أقسام، كل بند مُرسّخ لاختباره الآلي) بحرس CI يمنع الانزياح والنتائج المصطنعة — النتائج تُسجل في CHANGELOG عند التنفيذ |
 | تطبيق جوال حقيقي | Flutter: بوابة مصادقة، جلسات، ثيم ثلاثي، FCM بقوالب مطابقة حرفياً للخادم — **47 اختبار widget/unit** |
 | إشعار طوارئ مطابق | قالب `emergency` متطابق بايت-بايت بين الخادم والجوال، مع اختبار رجعي يمنع الانجراف |
 
+
+> **المساعد الذكي AgentX:** قرار التكامل وحدود الخصوصية وخطة التنفيذ المرحلية موثقة في [docs/RASAN_AGENTX_INTEGRATION.md](docs/RASAN_AGENTX_INTEGRATION.md). هذه الوثيقة لا تعني أن الوكيل مفعّل إنتاجياً.
+>
+> **المرحلة B (موافقة لكل رسالة):** عند تفعيل المعلَم فقط، تظهر في المحادثة الخاصة إجراء «🤖 اسأل AI» يفتح نافذة كشف صريح؛ لا يُرسَل نص أي رسالة إلا بعد تأكيدك، ويُصدر الخادم رمز موافقة قصير العمر (**5 دقائق**) مرتبطاً بهذه المحادثة وحدك — لا موافقة دائمة ولا فكّ تشفير على الخادم ولا تخزين للنص أو الرد. السجل (`ai_audit`) بلا محتوى: من/أين/الحدث/الحالة فقط. المعلَم `RASAN_AGENTX_ENABLED` يبقى **مطفأً افتراضياً**؛ والرد في الاختبارات محاكى لأن خدمة `POST /v1/assistant/respond` غير منفّذة بعد.
+
 ## الميزات
 
-- ✅ E2EE (ECDH P-256 + AES-GCM + TOFU identity + per-session forward secrecy + AAD anti-replay)
+- ✅ E2EE (X3DH + Double Ratchet فوق ECDH P-256 + AES-GCM، TOFU identity، AAD anti-replay/anti-reorder binding: v3 ratchet + v2 seq + v1 fallback) — forward secrecy ✅ (T3 CLOSED)
 - ✅ تحقق من الهوية (TOFU + أرقام أمان + QR) — vendored qrcode-generator (MIT, ~20KB)
 - ✅ بدون رقم هاتف (اسم مستخدم)
 - ✅ قنوات بث (50K) + مجموعات (50K)
@@ -56,7 +65,7 @@
 - ✅ مفتوح المصدر، قابل للاستضافة الذاتية
 - ✅ يعمل على WiFi (LAN) والإنترنت
 - ✅ إشعارات Push آمنة المحتوى (FCM بقوالب ثابتة — لا يرى الخادم نصوصاً)
-- ✅ مكالمات صوت/مرئي 1:1 (WebRTC — الوسائط P2P مشفّرة DTLS-SRTP)
+- ✅ مكالمات صوت/مرئي 1:1 (WebRTC — الوسائط P2P مشفّرة DTLS-SRTP، وإشارات SDP/ICE مظروفة E2EE في F6: الخادم لا يرى IP ولا بصمة DTLS، وممنوعة على .onion)
 - ✅ **مكالمات جماعية** (WebRTC mesh حتى 8 مشاركين — للمجموعات والقنوات، وسائط P2P مشفّرة لا يراها الخادم)
 - ✅ **وضع للّكة PTT** (نمط Zello/واتساب): استمرار الضغط للتحدث → إرسال مشفّر فوري، سحب خارج الزر = إلغاء
 - ✅ **أدوات إشراف** (درس FireChat): حظر/رفع حظر، ترقية مشرفين (مالك)، تثبيت رسالة، حذف إشرافي، وقنوات للقراءة فقط
@@ -145,7 +154,7 @@ curl -fsS https://<service>.onrender.com/health   # {"ok":true,"uptime":…,"ver
 الواجهة PWA اليوم، والجوال Flutter حقيقي. المتبقي معلن في [خارطة المنتَجة](https://github.com/tibatechapp-ship-it/vixona-github-profile/blob/main/docs/productization-plan.md):
 1. ⚠️ **AAB**: المسار `aab.yml` موجود و8 تشغيلات مسجَّلة (3 ناجحة على وسوم `v0.0.x`، ثم فشل `v1.1.0`/`v1.2.0` بسبب AGP/Gradle)، **فلا حزمة موقّعة منذ `v0.0.5-aab-test`** — الإصلاح ضمن [PR #33](https://github.com/tibatechapp-ship-it/Rasan/pull/33) (`fix(multiplatform-builds)`) غير المدمج بعد
 2. ✅ **صفحة demo عامة** بجلسة زائر فورية ومسح تلقائي + E2E Playwright للرحلة الكاملة (أسبوع 2 — جربها على `/demo`)
-3. ✅ **بنية MLS للمجموعات** (روح RFC 9420): إبوكات + أغلفة إفيمرالية لكل عضو + أي-عضو يصدر commit + commitment يكشف العبث — نسخة موازية اختيارية `mls_enabled` فوق بنية `group_keys`، مع **اختبار ميداني موثق** (`docs/MLS_FIELD_TEST.md` — 22 اختبار محاكاة/عقود؛ صيغة السلك الرسمية مؤجلة بوعي — راجع حدودها الموثقة)
+3. ✅ **مفاتيح مجموعة مستوحاة من MLS (MLS-inspired)**: إبوكات + أغلفة إفيمرالية لكل عضو + أي-عضو يصدر commit + commitment يكشف العبث — نسخة موازية اختيارية `mls_enabled` فوق بنية `group_keys`، مع **اختبار ميداني موثق** (`docs/GROUP_KEYS_FIELD_TEST.md` — 22 اختبار محاكاة/عقود). Group keys use MLS-inspired epoch/wrap model. **Not RFC 9420 wire-compatible.**
 
 ## التوثيق
 
